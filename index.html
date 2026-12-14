@@ -243,6 +243,11 @@ textarea:focus{outline:none;border-color:var(--pri)}
 .ilist .tot{font-weight:700;border-bottom:0;padding-top:8px;color:var(--exp)}
 .newacc{margin-top:10px;padding:12px;border:1.5px dashed var(--line);border-radius:12px}
 .tr .chip{font-size:11px;padding:1px 7px;margin-left:4px;vertical-align:middle}
+.seg4 button{font-size:13.5px;padding:9px 4px;line-height:1.3}
+.accrow{display:flex;gap:8px;overflow-x:auto;margin:-4px 0 16px;position:relative;z-index:1;padding-bottom:2px}
+.accrow button{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.16);border-radius:20px;padding:5px 12px;font-size:13px;white-space:nowrap;color:#fff}
+.accrow b{margin-left:4px}
+.chips button[disabled]{cursor:not-allowed}
 .shake{animation:sh .35s}
 @keyframes sh{20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}
 
@@ -320,9 +325,10 @@ function load(){
   return fix({});
 }
 function fix(d,migrated){
-  const s=Object.assign({tx:[],loans:[],goals:[],del:{},setU:0,learn:{expense:{},income:{}},cats:{expense:[...DEF_EXP],income:[...DEF_INC]}},d);
+  const s=Object.assign({tx:[],loans:[],goals:[],accounts:[],tr:[],del:{},setU:0,learn:{expense:{},income:{}},cats:{expense:[...DEF_EXP],income:[...DEF_INC]}},d);
   s.settings=Object.assign({salary:0,salaryDay:1,salarySrc:'',budget:0,theme:'auto',onboarded:!!migrated,lastBackup:'',syncUrl:'',syncKey:rndKey(),lastSync:'',syncDirty:false,syncErr:''},d.settings||{});
   if(migrated)s.settings.onboarded=true;
+  if(!s.accounts.some(a=>a.id==='cash'))s.accounts.unshift({id:'cash',name:'ক্যাশ (হাতে)',kind:'cash',opening:0});
   return s;
 }
 const touch=o=>{o.u=Math.max(Date.now(),(o.u||0)+1);return o;};
@@ -330,7 +336,7 @@ const kill=(id,u=0)=>{S.del[id]=Math.max(Date.now(),(u||0)+1,(S.del[id]||0));};
 const setTouch=()=>{S.setU=Math.max(Date.now(),(S.setU||0)+1);};
 function persist(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){alert('সংরক্ষণ করা যায়নি: '+e.message);}}
 let saveVer=0;
-function save(){const now=Date.now();for(const c of [S.tx,S.loans,S.goals])for(const x of c)if(!x.u)x.u=now;saveVer++;S.settings.syncDirty=true;persist();render();scheduleSync();}
+function save(){const now=Date.now();for(const c of [S.tx,S.loans,S.goals,S.accounts,S.tr])for(const x of c)if(!x.u)x.u=now;saveVer++;S.settings.syncDirty=true;persist();render();scheduleSync();}
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 
 /* ---------- helpers ---------- */
@@ -354,17 +360,28 @@ const prevMonth=m=>shiftMonth(m,-1);
 const daysIn=m=>{const [y,mm]=m.split('-').map(Number);return new Date(y,mm,0).getDate();};
 const sum=(type,from,to,cat)=>{let t=0;for(const x of S.tx)if(x.type===type&&x.date>=from&&x.date<=to&&(!cat||x.cat===cat))t+=x.amount;return t;};
 const byCat=(type,from,to)=>{const m={};for(const x of S.tx)if(x.type===type&&x.date>=from&&x.date<=to)m[x.cat]=(m[x.cat]||0)+x.amount;return Object.entries(m).sort((a,b)=>b[1]-a[1]);};
-/* হাতে থাকা টাকা: ঋণ/বাকি আয় বা খরচ নয়, শুধু নগদের আসা-যাওয়া */
+/* ---------- অ্যাকাউন্ট: ক্যাশ, ব্যাংক, মোবাইল ব্যাংকিং — কোথায় কত টাকা ---------- */
+const AK={cash:['ক্যাশ','💵'],bank:['ব্যাংক','🏦'],mfs:['মোবাইল ব্যাংকিং','📱']};
+const accById=id=>S.accounts.find(a=>a.id===id);
+const accOf=x=>x&&x.acc&&accById(x.acc)?x.acc:'cash';
+const accName=id=>{const a=accById(id);return a?a.name:'ক্যাশ (হাতে)';};
+const accIc=id=>{const a=accById(id);return AK[(a&&a.kind)||'cash'][1];};
 const liveCredit=id=>S.loans.some(l=>l.id===id&&l.kind==='credit');
 const cashOut=x=>x.type==='expense'&&!(x.credit&&liveCredit(x.credit));
-function balance(){
-  let b=0;for(const x of S.tx){if(x.type==='income')b+=x.amount;else if(cashOut(x))b-=x.amount;}
-  for(const l of S.loans){const p=loanPaid(l);
-    if(l.kind==='taken'){if(l.cash!==false)b+=l.amount;b-=p;}
-    else if(l.kind==='given'){if(l.cash!==false)b-=l.amount;b+=p;}
-    else b-=p;}
+function accBal(id){
+  const a=accById(id);let b=a?(a.opening||0):0;
+  for(const x of S.tx){if(accOf(x)!==id)continue;if(x.type==='income')b+=x.amount;else if(cashOut(x))b-=x.amount;}
+  for(const l of S.loans){const g=l.kind==='given';
+    if(l.kind!=='credit'&&l.cash!==false&&accOf(l)===id)b+=g?-l.amount:l.amount;
+    for(const e of l.extra||[])if(accOf(e)===id)b+=g?-e.amount:e.amount;
+    for(const p of l.payments)if(accOf(p)===id)b+=g?p.amount:-p.amount;}
+  for(const t of S.tr||[]){if(t.from===id)b-=t.amount;if(t.to===id)b+=t.amount;}
   return b;
 }
+/* মোট টাকা = সব অ্যাকাউন্টের যোগফল। ঋণ/বাকি আয় বা খরচ নয়, শুধু টাকার আসা-যাওয়া */
+function balance(){return S.accounts.reduce((b,a)=>b+accBal(a.id),0);}
+const accUsed=id=>S.tx.some(x=>x.acc===id)||S.loans.some(l=>l.acc===id||(l.extra||[]).some(e=>e.acc===id)||l.payments.some(p=>p.acc===id))||(S.tr||[]).some(t=>t.from===id||t.to===id);
+const cards=()=>S.loans.filter(l=>l.kind==='credit'&&l.ctype==='card');
 const sortTx=l=>l.slice().sort((a,b)=>b.date.localeCompare(a.date)||b.id.localeCompare(a.id));
 const pctv=(c,p)=>p?(c-p)/p*100:(c?null:0);
 function chip(cur,prev,lowerIsGood=true){
@@ -377,7 +394,7 @@ function chip(cur,prev,lowerIsGood=true){
 const isCredit=l=>l.kind==='credit';
 const creditTx=l=>S.tx.filter(x=>x.credit===l.id);
 const loanPaid=l=>l.payments.reduce((a,p)=>a+p.amount,0);
-const loanTotal=l=>(l.amount||0)+(isCredit(l)?creditTx(l).reduce((a,x)=>a+x.amount,0):0);
+const loanTotal=l=>(l.amount||0)+(l.extra||[]).reduce((a,e)=>a+e.amount,0)+(isCredit(l)?creditTx(l).reduce((a,x)=>a+x.amount,0):0);
 const loanLeft=l=>Math.max(0,loanTotal(l)-loanPaid(l));
 const totalDebt=()=>S.loans.filter(l=>l.kind!=='given').reduce((a,l)=>a+loanLeft(l),0);
 const totalRecv=()=>S.loans.filter(l=>l.kind==='given').reduce((a,l)=>a+loanLeft(l),0);
@@ -441,7 +458,8 @@ function detectSettle(text){
   const accs=S.loans.filter(l=>loanLeft(l)>0);
   const recv=/ফেরত পেলাম|ফেরত পেয়েছি|ফেরত দিল|ফেরত দিয়েছে|টাকা দিল|টাকা দিয়েছে|পাওনা পেলাম|পাওনা টাকা|returned/.test(t);
   const pay=/পরিশোধ|শোধ|কিস্তি|(^|[^a-z])emi([^a-z]|$)|বাকি দিলাম|বাকির টাকা দিলাম|বাকির বিল|বাকি বিল|ধার ফেরত দিলাম|ঋণ ফেরত দিলাম|কার্ডের বিল|কার্ড বিল|card bill|repay|loan payment|installment/.test(t);
-  const named=accs.filter(l=>toks(l.person).some(w=>w.length>=3&&t.includes(w)));
+  const GEN=['ব্যাংক','ব্যাংকে','লোন','লোনের','কার্ড','কার্ডের','ক্রেডিট','স্টোর','দোকান','দোকানের','ফার্মা','ফার্মেসী','ফার্মেসি','পার্সোনাল','বাকি'];
+  const named=accs.filter(l=>toks(l.person).some(w=>w.length>=3&&!GEN.includes(w)&&t.includes(w)));
   if(!recv&&!pay){if(!named.length||!/দিলাম|দিয়েছি|বিল দিলাম|দিল|দিয়েছে/.test(t)||/বাকিতে|কিনলাম/.test(t))return null;}
   let dir=recv?'recv':pay?'pay':(named[0].kind==='given'?'recv':'pay');
   if(!recv&&!pay&&named[0].kind==='given'&&/দিলাম|দিয়েছি/.test(t))return null; // পাওনাদারকে আবার দিলাম = নতুন ধার, শোধ নয়
@@ -451,6 +469,49 @@ function detectSettle(text){
     if(want)pick=pool.find(l=>want==='taken'?l.kind==='taken':l.ctype===want);}
   if(!pick&&pool.length===1)pick=pool[0];
   return {dir,id:pick?pick.id:''};
+}
+/* লেখা থেকে অ্যাকাউন্ট চেনা: "বিকাশে", "ব্যাংক থেকে", অ্যাকাউন্টের নাম */
+const ACC_KW={mfs:/বিকাশ|bkash|রকেট|rocket|উপায়|upay|nagad|নগদ অ্যাপ|নগদ একাউন্ট|নগদ অ্যাকাউন্ট/,bank:/ব্যাংক|bank|এটিএম|atm|চেক|ডেবিট কার্ড/,cash:/ক্যাশ|cash|হাতে|নগদে|নগদ টাকা/};
+const ACC_GEN=['নগদ','ক্যাশ','ব্যাংক','ব্যাংকে','একাউন্ট','অ্যাকাউন্ট','account','bank','হাতে'];
+function detectAcc(text,exclude){
+  const t=nrm(toLatin(text));if(!t.trim())return null;
+  const byName=S.accounts.find(a=>a.id!==exclude&&a.id!=='cash'&&toks(a.name).some(w=>w.length>=3&&!ACC_GEN.includes(w)&&t.includes(w)));
+  if(byName)return byName.id;
+  for(const k of ['mfs','bank','cash'])if(ACC_KW[k].test(t)){const a=S.accounts.find(z=>(z.kind||'cash')===k&&z.id!==exclude);if(a)return a.id;}
+  return null;
+}
+/* নিজের এক অ্যাকাউন্ট থেকে আরেক অ্যাকাউন্টে: "ব্যাংক থেকে বিকাশে ৫০০০", "এটিএম থেকে তুললাম", "বিকাশ ক্যাশআউট" */
+function detectTransfer(text){
+  const t=nrm(toLatin(text));if(!t.trim()||S.accounts.length<2)return null;
+  const out=/তুললাম|উঠালাম|তুলেছি|উঠিয়েছি|ক্যাশ ?আউট|cash ?out|withdraw/.test(t),inn=/ক্যাশ ?ইন|cash ?in|জমা দিলাম|জমা করলাম|জমা রাখলাম|এড মানি|অ্যাড মানি|add money/.test(t);
+  const kw=out||inn||/ট্রান্সফার|transfer|নিজের/.test(t);
+  const clean=t.replace(/ক্যাশ ?আউট|cash ?out|ক্যাশ ?ইন|cash ?in/g,' ');
+  let from=null,to=null;const i=clean.indexOf('থেকে');
+  if(i>0){from=detectAcc(clean.slice(0,i));to=detectAcc(clean.slice(i+4),from);}
+  if(out){from=from||detectAcc(clean,'cash');to=to||'cash';}
+  if(inn){to=(to&&to!=='cash')?to:detectAcc(clean,'cash');from=from||'cash';}
+  if(from&&to&&from!==to&&(kw||i>0))return {from,to};
+  return null;
+}
+/* ধার নেওয়া/দেওয়া, শোধ, ফেরত — সব এক জায়গায় */
+function guessName(text,kind){
+  const s=String(text||'').normalize('NFC');
+  const rel=s.match(/(\S+)\s+(ভাই|আপা|চাচা|মামা|খালা|ফুফু|কাকা|দাদা|ভাবি|স্যার|সাহেব|আংকেল|বোন|দা)(?:য়ের|য়ের|য়ের|ের|এর|র)?\s+(?:কাছ|কাছে)/);
+  if(rel)return rel[1]+' '+rel[2];
+  let m=s.match(/(\S+?)(?:এর|ের|র)?\s+(?:কাছ|কাছে)\s*থেকে/);if(m&&m[1].length>1)return m[1];
+  m=s.match(/(\S+?)(?:কে)\s/);if(m&&kind==='given'&&m[1].length>1)return m[1];
+  m=s.match(/(\S+?)(?:এর|ের)\s+থেকে/);if(m&&m[1].length>1&&!ACC_KW.bank.test(m[1])&&!ACC_KW.mfs.test(m[1]))return m[1];
+  return '';
+}
+function detectLoanAct(text){
+  const t=nrm(toLatin(text));if(!t.trim())return null;
+  const borrow=/ধার নিলাম|ধার নিয়েছি|ধার করলাম|ধার আনলাম|লোন নিলাম|ঋণ নিলাম|হাওলাত নিলাম|কাছ থেকে নিলাম|কাছে থেকে নিলাম|কাছ থেকে ধার|borrow/.test(t);
+  const lend=/ধার দিলাম|ধার দিয়েছি|হাওলাত দিলাম|ঋণ দিলাম|lend/.test(t);
+  if(borrow||lend){const kind=borrow?'taken':'given';
+    const known=S.loans.find(l=>l.kind===kind&&toks(l.person).some(w=>w.length>=3&&t.includes(w)));
+    return {act:borrow?'borrow':'lend',person:known?known.person:guessName(text,kind)};}
+  const s=detectSettle(text);if(s)return {act:s.dir==='recv'?'recv':'repay',id:s.id};
+  return null;
 }
 /* লেখার শেষের টাকার অঙ্ক বের করা: "রিকশা ভাড়া ৫০" → 50 */
 function parseAmt(text){const s=toLatin(text).replace(/(\d),(\d{3})/g,'$1$2');const m=[...s.matchAll(/\d+(?:\.\d+)?/g)];return m.length?parseFloat(m[m.length-1][0]):0;}
@@ -472,6 +533,7 @@ function shake(el){el.classList.remove('shake');void el.offsetWidth;el.classList
 
 /* ---------- icons ---------- */
 const SV={
+ wallet:'<path d="M16 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2H5"/><path d="M16 13.5h2"/>',
  home:'<path d="M3 11l9-8 9 8v9a2 2 0 0 1-2 2h-4v-6H9v6H5a2 2 0 0 1-2-2z"/>',
  list:'<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
  chart:'<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-6"/>',
@@ -483,7 +545,7 @@ const SV={
  plus:'<path d="M12 5v14M5 12h14"/>'
 };
 const svg=n=>`<svg class="i" viewBox="0 0 24 24">${SV[n]}</svg>`;
-const PAGES=[['home','হোম','home'],['tx','লেনদেন','list'],['report','রিপোর্ট','chart'],['loan','দেনা ও বাকি','loan'],['save','সঞ্চয় প্ল্যান','save'],['salary','সেলারি','salary'],['set','সেটিংস','gear']];
+const PAGES=[['home','হোম','home'],['tx','লেনদেন','list'],['acc','অ্যাকাউন্ট','wallet'],['report','রিপোর্ট','chart'],['loan','দেনা ও বাকি','loan'],['save','সঞ্চয় প্ল্যান','save'],['salary','সেলারি','salary'],['set','সেটিংস','gear']];
 
 /* ---------- theme ---------- */
 function applyTheme(){const t=S.settings.theme;if(t==='auto')document.documentElement.removeAttribute('data-theme');else document.documentElement.setAttribute('data-theme',t);}
@@ -504,16 +566,16 @@ function askConfirm(msg,okText,cb){
 }
 
 /* ---------- navigation ---------- */
-let page='home',txM=ym(today()),txType='',txQ='',repM=ym(today()),repY=today().slice(0,4);
+let page='home',txAcc='',txM=ym(today()),txType='',txQ='',repM=ym(today()),repY=today().slice(0,4);
 function go(p){page=p;render();window.scrollTo(0,0);}
 function renderNav(){
   $('sideNav').innerHTML=PAGES.map(([k,l,i])=>`<button class="nv ${page===k?'on':''}" data-go="${k}">${svg(i)}${l}</button>`).join('');
-  const inMore=['report','loan','salary','set','more'].includes(page);
+  const inMore=['report','loan','salary','set','more','save'].includes(page);
   $('bnav').innerHTML=`
    <button data-go="home" class="${page==='home'?'on':''}">${svg('home')}হোম</button>
    <button data-go="tx" class="${page==='tx'?'on':''}">${svg('list')}লেনদেন</button>
    <button class="plus" data-act="addtx" aria-label="নতুন লেনদেন">${svg('plus')}</button>
-   <button data-go="save" class="${page==='save'?'on':''}">${svg('save')}সঞ্চয়</button>
+   <button data-go="acc" class="${page==='acc'?'on':''}">${svg('wallet')}অ্যাকাউন্ট</button>
    <button data-go="more" class="${inMore?'on':''}">${svg('more')}আরও</button>`;
 }
 function render(){applyTheme();renderNav();$('view').innerHTML=(V[page]||V.home)();after[page]&&after[page]();}
@@ -524,19 +586,23 @@ function txRow(x){
   const cr=x.credit&&S.loans.find(l=>l.id===x.credit&&l.kind==='credit');
   const n=x.items&&x.items.length;
   return `<button class="tr" data-act="edittx" data-id="${x.id}"><div class="em ${x.type==='income'?'i':'e'}">${ic(x.cat)}</div>
-  <div class="mid"><b>${esc(x.cat)}${n?`<span class="chip same">🧾 ${bn(n)}টি আইটেম</span>`:''}${cr?`<span class="chip bad">বাকি: ${esc(cr.person)}</span>`:''}</b><span>${x.note?esc(x.note):(n?esc(x.items.map(i=>i.n).join(', ')):dayLabel(x.date))}</span></div>
+  <div class="mid"><b>${esc(x.cat)}${n?`<span class="chip same">🧾 ${bn(n)}টি আইটেম</span>`:''}${cr?`<span class="chip bad">বাকি: ${esc(cr.person)}</span>`:(S.accounts.length>1?`<span class="chip same">${accIc(accOf(x))} ${esc(accName(accOf(x)))}</span>`:'')}</b><span>${x.note?esc(x.note):(n?esc(x.items.map(i=>i.n).join(', ')):dayLabel(x.date))}</span></div>
   <div class="amt ${x.type==='income'?'inc':'exp'}">${x.type==='income'?'+':'−'}${tk(x.amount)}</div></button>`;
 }
 function loanEvents(){
-  const ev=[];
-  for(const l of S.loans){const nm=l.person;
-    if(l.kind==='taken'&&l.cash!==false)ev.push({date:l.date,id:'e'+l.id,ic:'🏦',t:'ঋণ নিলাম',s:nm,amt:l.amount});
-    if(l.kind==='given'&&l.cash!==false)ev.push({date:l.date,id:'e'+l.id,ic:'🙋',t:'ধার দিলাম',s:nm,amt:-l.amount});
-    for(const p of l.payments)ev.push({date:p.date,id:'p'+p.id,ic:l.kind==='given'?'↩️':'💳',t:l.kind==='given'?'ধারের টাকা ফেরত পেলাম':(isCredit(l)?'বাকি শোধ করলাম':'ঋণ শোধ করলাম'),s:nm,amt:l.kind==='given'?p.amount:-p.amount});
+  const ev=[],an=id=>S.accounts.length>1?' · '+accName(id):'';
+  for(const l of S.loans){const nm=l.person,g=l.kind==='given';
+    if(l.kind!=='credit'&&l.cash!==false)ev.push({date:l.date,id:'e'+l.id,ic:g?'🙋':'🤲',t:g?'ধার দিলাম':'ধার/ঋণ নিলাম',s:nm+an(accOf(l)),amt:g?-l.amount:l.amount,accs:[accOf(l)]});
+    for(const e of l.extra||[])ev.push({date:e.date,id:'x'+e.id,ic:g?'🙋':'🤲',t:g?'আরও ধার দিলাম':'আরও ধার নিলাম',s:nm+an(accOf(e)),amt:g?-e.amount:e.amount,accs:[accOf(e)]});
+    for(const p of l.payments)ev.push({date:p.date,id:'p'+p.id,ic:g?'↩️':'💳',t:g?'ধারের টাকা ফেরত পেলাম':(isCredit(l)?'বাকি শোধ করলাম':'ঋণ শোধ করলাম'),s:nm+an(accOf(p)),amt:g?p.amount:-p.amount,accs:[accOf(p)]});
   }
+  for(const x of S.tr||[])ev.push({date:x.date,id:'t'+x.id,tr:x.id,ic:'🔄',t:'ট্রান্সফার',s:accName(x.from)+' → '+accName(x.to)+(x.note?' · '+x.note:''),amt:x.amount,accs:[x.from,x.to]});
   return ev;
 }
-function evRow(e){return `<button class="tr" data-go="loan"><div class="em" style="background:var(--blue-soft)">${e.ic}</div><div class="mid"><b>${e.t}</b><span>${esc(e.s)} · আয় বা খরচ নয়, শুধু হাতের টাকা ${e.amt>0?'বাড়ল':'কমল'}</span></div><div class="amt muted">${e.amt>0?'+':'−'}${tk(Math.abs(e.amt))}</div></button>`;}
+function evRow(e){
+  if(e.tr)return `<button class="tr" data-act="trdel" data-id="${e.tr}"><div class="em" style="background:var(--blue-soft)">🔄</div><div class="mid"><b>ট্রান্সফার</b><span>${esc(e.s)} · নিজের টাকা এক জায়গা থেকে আরেক জায়গায়</span></div><div class="amt muted">${tk(e.amt)}</div></button>`;
+  return `<button class="tr" data-go="loan"><div class="em" style="background:var(--blue-soft)">${e.ic}</div><div class="mid"><b>${e.t}</b><span>${esc(e.s)} · আয় বা খরচ নয়, শুধু টাকা ${e.amt>0?'এলো':'গেল'}</span></div><div class="amt muted">${e.amt>0?'+':'−'}${tk(Math.abs(e.amt))}</div></button>`;
+}
 function bars(list,cls=''){
   if(!list.length)return '<div class="empty"><span class="big">📭</span>এখনও কোনো তথ্য নেই</div>';
   const tot=list.reduce((a,b)=>a+b[1],0),max=list[0][1];
@@ -573,7 +639,7 @@ function comparisons(){
    ['এই মাস','গত মাস',m+'-01',t,pm+'-01',pmEnd],
    ['এই বছর','গত বছর',y+'-01-01',t,py+'-01-01',py+t.slice(4)]].map(([a,b,f1,t1,f2,t2])=>{
     const c=sum('expense',f1,t1),p=sum('expense',f2,t2),d=c-p;
-    return `<div class="cb"><div class="t">${a}র খরচ বনাম ${b}</div><div class="big exp">${tk(c)}</div>
+    return `<div class="cb"><div class="t">${({'আজ':'আজকের','এই সপ্তাহ':'এই সপ্তাহের','এই মাস':'এই মাসের','এই বছর':'এই বছরের'})[a]||a} খরচ বনাম ${b}</div><div class="big exp">${tk(c)}</div>
     <div class="ln"><span class="muted">${b}: ${tk(p)}</span>${chip(c,p)}</div>
     <div class="verdict">${!p&&!c?'<span class="muted">কোনো খরচ নেই</span>':d>0?`<span class="exp">⚠ ${tk(d)} বেশি খরচ</span>`:d<0?`<span class="inc">✓ ${tk(-d)} কম খরচ</span>`:'<span class="muted">সমান খরচ</span>'}</div></div>`;}).join('');
 }
@@ -588,6 +654,7 @@ function insights(){
     else out.push(['g','👍',`বাজেটের মধ্যেই আছেন। মাসের বাকি ${bn(dim-day)} দিনে আরও ${tk(B-me)} খরচ করা যাবে।`]);}
   if(mi&&me>mi)out.push(['w','⚠️',`এ মাসে আয়ের চেয়ে খরচ ${tk(me-mi)} বেশি হয়েছে।`]);
   else if(mi&&(mi-me)/mi>=.2)out.push(['g','🌟',`দারুণ! এ মাসে আয়ের ${bn(((mi-me)/mi*100).toFixed(0))}% বাঁচাতে পেরেছেন।`]);
+  for(const A of S.accounts){const b=accBal(A.id);if(b<0)out.push(['w','⚖️',`<b>${esc(A.name)}</b> অ্যাকাউন্টের ব্যালেন্স মাইনাস (${tk(b)}) দেখাচ্ছে। হয়তো কোনো আয় বা ট্রান্সফার লেখা হয়নি। <button class="link" data-act="accfix" data-id="${A.id}">ব্যালেন্স মেলান</button>`]);}
   const crM=S.tx.filter(x=>x.type==='expense'&&x.credit&&liveCredit(x.credit)&&x.date>=f&&x.date<=t).reduce((a,x)=>a+x.amount,0);
   if(crM)out.push(['','🧾',`এ মাসের খরচের মধ্যে <b>${tk(crM)}</b> বাকিতে কেনা। এই টাকা এখনও হাত থেকে যায়নি, কিন্তু শোধ করতে হবে।`]);
   for(const l of S.loans.filter(l=>l.due&&loanLeft(l)>0&&l.due<=addDays(t,7)))out.push(['w','📅',`${l.kind!=='given'?'পরিশোধ করতে হবে':'টাকা ফেরত পাওয়ার কথা'}: <b>${esc(l.person)}</b>, ${tk(loanLeft(l))}। শেষ তারিখ ${fmtDate(l.due)}${l.due<t?' (তারিখ পার হয়ে গেছে)':''}।`]);
@@ -613,18 +680,20 @@ V.home=()=>{
    <button id="syncChip" data-go="set"></button>
    <button class="iconb" data-act="theme" title="থিম পরিবর্তন"><svg class="i" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button></div>
   <div class="hero">
-    <div class="hl">হাতে থাকা টাকা <span class="gl">●</span></div>
+    <div class="hl">আমার মোট টাকা <span class="gl">●</span> <span style="opacity:.75;font-size:12px">সব অ্যাকাউন্ট মিলিয়ে</span></div>
     <div class="hb">${tk(bal)}</div>
+    <div class="accrow">${S.accounts.map(a=>`<button data-go="acc">${AK[a.kind||'cash'][1]} ${esc(a.name)}<b>${tk(accBal(a.id))}</b></button>`).join('')}${cards().map(l=>`<button data-go="acc">💳 ${esc(l.person)} বাকি<b>${tk(loanLeft(l))}</b></button>`).join('')}<button data-act="accnew">＋ অ্যাকাউন্ট</button></div>
     <div class="small" style="opacity:.85;margin:-12px 0 16px;position:relative;z-index:1">সব দেনা-পাওনা মিলিয়ে নিট সম্পদ: <b>${tk(bal+recv-debt)}</b></div>
     <div class="hrow"><div><span>${MONTHS[+m.slice(5)-1]} মাসে আয়</span><b>${tk(mi)}</b></div><div><span>${MONTHS[+m.slice(5)-1]} মাসে খরচ</span><b>${tk(me)}</b></div><div><span>মোট দায় (ঋণ + বাকি)</span><b class="gl">${tk(debt)}</b></div></div>
   </div>
   <div class="qa">
     <button data-act="addtx" data-type="expense"><div class="qi" style="background:var(--exp-soft)">💸</div>খরচ লিখুন</button>
     <button data-act="addtx" data-type="income"><div class="qi" style="background:var(--inc-soft)">💰</div>আয় লিখুন</button>
-    <button data-act="addtx" data-type="settle"><div class="qi" style="background:var(--blue-soft)">🔁</div>শোধ / ফেরত</button>
-    <button data-go="loan"><div class="qi" style="background:var(--blue-soft)">🧾</div>দেনা ও বাকি</button>
+    <button data-act="addtx" data-type="loan"><div class="qi" style="background:var(--blue-soft)">🤝</div>ধার / শোধ</button>
+    <button data-act="addtx" data-type="transfer"><div class="qi" style="background:var(--gold-soft)">🔄</div>ট্রান্সফার</button>
   </div>
   ${installBanner()}
+  ${S.accounts.length<2&&!S.settings.accTip?`<div class="banner" style="background:var(--blue-soft);border-color:color-mix(in srgb,var(--blue) 30%,transparent)"><span class="em">🏦</span><div style="flex:1"><b>ব্যাংক, বিকাশ বা ক্রেডিট কার্ড যোগ করুন</b><div class="small muted">কোথায় কত টাকা আছে আর কোন খরচ কোথা থেকে গেল, সব আলাদা দেখা যাবে</div></div><button class="btn sm" data-act="accnew">যোগ করুন</button><button class="x" data-act="acctip" title="পরে">✕</button></div>`:''}
   ${salaryPending()?`<div class="banner"><span class="em">💼</span><div style="flex:1"><b>এ মাসের সেলারি এখনও লেখা হয়নি</b><div class="small muted">${tk(S.settings.salary)}, ${esc(S.settings.salarySrc||'মাসিক সেলারি')}</div></div><button class="btn gold sm" data-act="salrecv">✓ পেয়েছি</button></div>`:''}
   ${!S.tx.length?`<div class="card mt" style="text-align:center;padding:34px 20px"><div style="font-size:46px">📒</div><h3 style="justify-content:center;font-size:19px;margin:8px 0 6px">আপনার হিসাব খাতা প্রস্তুত</h3><p class="muted" style="margin:0 0 16px">শুধু লিখুন কী খরচ করলেন আর কত, যেমন: <b>রিকশা ভাড়া ৫০</b>। খাত অ্যাপ নিজেই বুঝে নেবে।</p><button class="btn" data-act="addtx">${svg('plus')}প্রথম লেনদেন লিখুন</button></div>`:''}
   <div class="grid g3 mt">
@@ -652,7 +721,7 @@ V.tx=()=>`
     <div class="msw"><button data-act="txm" data-d="-1">‹</button><b>${txM?monthName(txM):'সব সময়'}</b><button data-act="txm" data-d="1">›</button></div>
     <div class="pills">${[['','সব'],['expense','খরচ'],['income','আয়']].map(([v,l])=>`<button class="${txType===v?'on':''}" data-act="txt" data-v="${v}">${l}</button>`).join('')}</div>
     <input id="txq" placeholder="🔍 খাত বা নোট দিয়ে খুঁজুন" value="${esc(txQ)}" style="max-width:280px;flex:1;min-width:180px">
-    <button class="link" data-act="txall">${txM?'সব মাস দেখুন':'এই মাস দেখুন'}</button>
+    <button class="link" data-act="txall">${txM?'সব মাস দেখুন':'এই মাস দেখুন'}</button>${txAcc?`<span class="chip info" style="font-size:13px;padding:6px 10px">${accIc(txAcc)} ${esc(accName(txAcc))} <button class="x2" data-act="txaccclr">✕</button></span>`:''}
   </div>
   <div class="sumstrip" id="txsum"></div>
   <div class="card mt tl" id="txl"></div>`;
@@ -660,8 +729,8 @@ after.tx=()=>{renderTxList();$('txq').oninput=e=>{txQ=e.target.value;renderTxLis
 function renderTxList(){
   const q=nrm(txQ.trim());
   const hitQ=x=>!q||nrm(x.cat).includes(q)||nrm(x.note).includes(q)||(x.items||[]).some(i=>nrm(i.n).includes(q));
-  const list=sortTx(S.tx.filter(x=>(!txM||ym(x.date)===txM)&&(!txType||x.type===txType)&&hitQ(x)));
-  const ev=txType?[]:loanEvents().filter(e=>(!txM||ym(e.date)===txM)&&(!q||nrm(e.t+' '+e.s).includes(q)));
+  const list=sortTx(S.tx.filter(x=>(!txM||ym(x.date)===txM)&&(!txType||x.type===txType)&&hitQ(x)&&(!txAcc||(!x.credit&&accOf(x)===txAcc))));
+  const ev=txType?[]:loanEvents().filter(e=>(!txM||ym(e.date)===txM)&&(!q||nrm(e.t+' '+e.s).includes(q))&&(!txAcc||e.accs.includes(txAcc)));
   const i=list.filter(x=>x.type==='income').reduce((a,x)=>a+x.amount,0),e=list.filter(x=>x.type==='expense').reduce((a,x)=>a+x.amount,0);
   $('txsum').innerHTML=`<div>${bn(list.length)}টি লেনদেন</div><div>আয়<b class="inc">${tk(i)}</b></div><div>খরচ<b class="exp">${tk(e)}</b></div><div>নিট<b>${tk(i-e)}</b></div>${ev.length?`<div>দেনা-বাকির লেনদেন<b>${bn(ev.length)}টি</b></div>`:''}`;
   if(!list.length&&!ev.length){$('txl').innerHTML='<div class="empty"><span class="big">🗂️</span>এখানে কোনো লেনদেন নেই</div>';return;}
@@ -711,8 +780,8 @@ V.loan=()=>{
   const card=l=>{
     const cr=isCredit(l),paid=loanPaid(l),tot=loanTotal(l),left=loanLeft(l),p=tot?Math.min(1,paid/tot):0,done=left<=0&&tot>0,late=l.due&&left>0&&l.due<t;
     const buys=cr?creditTx(l):[],mBuy=buys.filter(x=>ym(x.date)===m).reduce((a,x)=>a+x.amount,0);
-    const hist=[...l.payments.map(x=>({d:x.date,h:`<span class="inc">${l.kind==='given'?'ফেরত পেলাম':'শোধ করলাম'} ${tk(x.amount)}${x.note?' · '+esc(x.note):''}<button class="x2" title="ভুল হলে মুছুন" data-act="paydel" data-id="${l.id}|${x.id}">✕</button></span>`})),...buys.map(x=>({d:x.date,h:`<span class="exp">বাকিতে কেনা: ${esc(x.note||x.cat)} ${tk(x.amount)}</span>`}))].sort((a,b)=>b.d.localeCompare(a.d));
-    const lab=l.kind==='taken'?['মোট ঋণ','শোধ করেছি','বাকি']:l.kind==='given'?['ধার দিয়েছি','ফেরত পেয়েছি','বাকি']:['মোট বাকি হয়েছে','শোধ করেছি','এখন বাকি'];
+    const hist=[...(l.extra||[]).map(x=>({d:x.date,h:`<span class="exp">${l.kind==='given'?'আরও ধার দিলাম':'আরও ধার নিলাম'} ${tk(x.amount)}${x.note?' · '+esc(x.note):''}<button class="x2" title="ভুল হলে মুছুন" data-act="extradel" data-id="${l.id}|${x.id}">✕</button></span>`})),...l.payments.map(x=>({d:x.date,h:`<span class="inc">${l.kind==='given'?'ফেরত পেলাম':'শোধ করলাম'} ${tk(x.amount)}${S.accounts.length>1?' · '+esc(accName(accOf(x))):''}${x.note?' · '+esc(x.note):''}<button class="x2" title="ভুল হলে মুছুন" data-act="paydel" data-id="${l.id}|${x.id}">✕</button></span>`})),...buys.map(x=>({d:x.date,h:`<span class="exp">বাকিতে কেনা: ${esc(x.note||x.cat)} ${tk(x.amount)}</span>`}))].sort((a,b)=>b.d.localeCompare(a.d));
+    const lab=l.kind==='taken'?['মোট ধার/ঋণ','শোধ করেছি','বাকি']:l.kind==='given'?['মোট ধার দিয়েছি','ফেরত পেয়েছি','বাকি']:['মোট বাকি হয়েছে','শোধ করেছি','এখন বাকি'];
     const bg=l.kind==='given'?'var(--blue-soft)':cr?'var(--gold-soft)':'var(--exp-soft)';
     return `<div class="item"><div class="top"><div class="avatar" style="background:${bg}">${loanIcon(l)}</div><div style="flex:1"><h4>${esc(l.person)}</h4><div class="meta">${loanType(l)}${cr?'':' · '+fmtDate(l.date)}${l.due?' · শেষ তারিখ '+fmtDate(l.due):''}${l.billDay?' · বিলের তারিখ '+bn(l.billDay):''}${l.note?' · '+esc(l.note):''}</div></div>${done?'<span class="chip good">✓ শোধ</span>':late?'<span class="chip bad">তারিখ পার</span>':''}</div>
     <div class="nums"><div><span>${lab[0]}</span><b>${tk(tot)}</b></div><div><span>${lab[1]}</span><b class="inc">${tk(paid)}</b></div><div><span>${lab[2]}</span><b class="exp">${tk(left)}</b></div></div>
@@ -833,10 +902,87 @@ V.set=()=>{
 };
 after.set=()=>{$('imp').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.tx)throw 0;askConfirm('এখনকার সব তথ্যের জায়গায় এই ব্যাকআপের তথ্য বসবে। চালিয়ে যাবেন?','হ্যাঁ, ফেরত আনুন',()=>{const del=allIdsDead(),keep=keepLocal(),now=Date.now();S=fix(d,true);S.del=Object.assign(del,S.del);for(const c of [S.tx,S.loans,S.goals])for(const x of c){x.u=now;delete S.del[x.id];}Object.assign(S.settings,keep);setTouch();save();toast('ব্যাকআপ থেকে তথ্য ফেরত আনা হয়েছে');});}catch(x){toast('এটি সঠিক ব্যাকআপ ফাইল নয়','⚠️');}};r.readAsText(f);};};
 
+V.acc=()=>{
+  const t=today(),m=ym(t),f=m+'-01',cs=cards();
+  const total=balance(),cardDue=cs.reduce((a,l)=>a+loanLeft(l),0),cardAvail=cs.filter(l=>l.limit).reduce((a,l)=>a+Math.max(0,l.limit-loanLeft(l)),0);
+  const flow=id=>{let i=0,o=0;
+    for(const x of S.tx)if(accOf(x)===id&&x.date>=f&&x.date<=t){if(x.type==='income')i+=x.amount;else if(cashOut(x))o+=x.amount;}
+    for(const l of S.loans){const g=l.kind==='given';if(l.kind!=='credit'&&l.cash!==false&&accOf(l)===id&&l.date>=f){g?o+=l.amount:i+=l.amount;}
+      for(const e of l.extra||[])if(accOf(e)===id&&e.date>=f){g?o+=e.amount:i+=e.amount;}
+      for(const p of l.payments)if(accOf(p)===id&&p.date>=f){g?i+=p.amount:o+=p.amount;}}
+    for(const x of S.tr||[])if(x.date>=f){if(x.from===id)o+=x.amount;if(x.to===id)i+=x.amount;}
+    return [i,o];};
+  const accCard=a=>{const b=accBal(a.id),[i,o]=flow(a.id);
+    return `<div class="item"><div class="top"><div class="avatar" style="background:${a.kind==='bank'?'var(--blue-soft)':a.kind==='mfs'?'var(--exp-soft)':'var(--inc-soft)'}">${AK[a.kind||'cash'][1]}</div><div style="flex:1"><h4>${esc(a.name)}</h4><div class="meta">${AK[a.kind||'cash'][0]}</div></div><div style="text-align:right"><div class="small muted">এখন আছে</div><b style="font-size:21px" class="${b<0?'exp':''}">${tk(b)}</b></div></div>
+     <div class="nums" style="grid-template-columns:1fr 1fr"><div><span>এ মাসে এসেছে</span><b class="inc">${tk(i)}</b></div><div><span>এ মাসে গেছে</span><b class="exp">${tk(o)}</b></div></div>
+     ${b<0?'<div class="small exp">⚠️ ব্যালেন্স মাইনাস দেখাচ্ছে। "ব্যালেন্স মেলান" চেপে আসল টাকা লিখে দিন।</div>':''}
+     <div class="acts"><button class="btn sm" data-act="acctr" data-id="${a.id}">🔄 ট্রান্সফার</button><button class="btn ghost sm" data-act="accfix" data-id="${a.id}">⚖️ ব্যালেন্স মেলান</button><button class="btn ghost sm" data-act="acctx" data-id="${a.id}">লেনদেন দেখুন</button><span class="sp"></span>${a.id==='cash'?'':`<button class="btn ghost sm danger" data-act="accdel" data-id="${a.id}">মুছুন</button>`}</div></div>`;};
+  const cardCard=l=>{const due=loanLeft(l),av=l.limit?Math.max(0,l.limit-due):null;
+    return `<div class="item"><div class="top"><div class="avatar" style="background:var(--gold-soft)">💳</div><div style="flex:1"><h4>${esc(l.person)}</h4><div class="meta">ক্রেডিট কার্ড${l.billDay?' · বিলের তারিখ '+bn(l.billDay):''}</div></div><div style="text-align:right"><div class="small muted">বাকি (দায়)</div><b style="font-size:21px" class="exp">${tk(due)}</b></div></div>
+     <div class="nums"><div><span>লিমিট</span><b>${l.limit?tk(l.limit):'—'}</b></div><div><span>খরচ করা যাবে</span><b class="inc">${av!==null?tk(av):'—'}</b></div><div><span>ব্যবহার</span><b>${l.limit?bn(Math.round(due/l.limit*100))+'%':'—'}</b></div></div>
+     ${l.limit?`<div class="track" style="margin-bottom:8px"><div class="fill ${due>l.limit*.8?'':'b'}" style="width:${Math.min(100,due/l.limit*100)}%"></div></div>`:''}
+     <div class="acts"><button class="btn gold sm" data-act="creditbuy" data-id="${l.id}">➕ কার্ডে কিনলাম</button>${due>0?`<button class="btn sm" data-act="loanpay" data-id="${l.id}">💳 বিল দিলাম</button>`:''}</div></div>`;};
+  return `
+  <div class="ph"><div><h2>অ্যাকাউন্ট</h2><div class="sub">ক্যাশ, ব্যাংক, বিকাশ আর ক্রেডিট কার্ড: কোথায় কত টাকা আছে</div></div><span class="sp"></span>
+   <button class="btn ghost" data-act="addtx" data-type="transfer">🔄 ট্রান্সফার</button><button class="btn" data-act="accnew">${svg('plus')}অ্যাকাউন্ট যোগ</button></div>
+  <div class="grid g4">
+    <div class="card stat"><div class="l">💰 সব অ্যাকাউন্টে মোট</div><div class="v ${total<0?'exp':'inc'}">${tk(total)}</div><div class="small muted">${bn(S.accounts.length)}টি অ্যাকাউন্ট</div></div>
+    ${S.accounts.slice(0,2).map(a=>`<div class="card stat"><div class="l">${AK[a.kind||'cash'][1]} ${esc(a.name)}</div><div class="v">${tk(accBal(a.id))}</div></div>`).join('')}
+    <div class="card stat"><div class="l">💳 কার্ডে বাকি</div><div class="v exp">${tk(cardDue)}</div><div class="small muted">${cs.some(l=>l.limit)?'আরও খরচ করা যাবে '+tk(cardAvail):cs.length?'লিমিট দেওয়া নেই':'কোনো কার্ড যোগ করা নেই'}</div></div>
+  </div>
+  <div class="grid g2 mt">
+    <div class="card"><h3>💰 আমার টাকা<span class="sp"></span><button class="link" data-act="accnew">＋ যোগ করুন</button></h3>${S.accounts.map(accCard).join('')}
+      ${S.accounts.length<2?'<div class="ins"><span class="e">💡</span><div>আপনার ব্যাংক, বিকাশ, নগদ বা রকেট অ্যাকাউন্ট যোগ করুন। তাহলে প্রতিটা খরচ কোথা থেকে গেল আর কোথায় কত আছে, সব আলাদা দেখা যাবে।</div></div>':''}</div>
+    <div class="card"><h3>💳 ক্রেডিট কার্ড<span class="sp"></span><button class="link" data-act="accnew" data-type="card">＋ কার্ড যোগ করুন</button></h3>${cs.length?cs.map(cardCard).join(''):'<div class="empty"><span class="big">💳</span>কোনো ক্রেডিট কার্ড যোগ করা নেই</div>'}
+      <div class="small muted">ক্রেডিট কার্ড আপনার টাকা নয়, এটা দায়। কার্ডে কিনলে খরচ ধরা হয়, আর বিল দিলে অ্যাকাউন্ট থেকে টাকা কমে ও দায় কমে।</div></div>
+  </div>`;
+};
+
+function openAccNew(o={}){
+  let kind=o.type||'mfs';
+  const SUG={cash:['অফিসের ক্যাশ','বাসার ক্যাশ'],bank:['ডাচ বাংলা ব্যাংক','ইসলামী ব্যাংক','ব্র্যাক ব্যাংক','সোনালী ব্যাংক','সিটি ব্যাংক'],mfs:['বিকাশ','নগদ','রকেট','উপায়'],card:['সিটি ব্যাংক কার্ড','ইবিএল কার্ড','ব্র্যাক কার্ড']};
+  openSheet(`<div class="sh-h"><h3>নতুন অ্যাকাউন্ট</h3><button class="x" data-act="close">✕</button></div>
+   <div class="chips" id="ak" style="display:grid;grid-template-columns:1fr 1fr">${[['bank','🏦 ব্যাংক'],['mfs','📱 বিকাশ / নগদ / রকেট'],['cash','💵 আরেকটা ক্যাশ'],['card','💳 ক্রেডিট কার্ড']].map(([k,l])=>`<button data-k="${k}">${l}</button>`).join('')}</div>
+   <div class="fg mt"><div><label class="lb">নাম</label><input id="an" autofocus><div class="chips" id="asug" style="margin-top:8px"></div></div></div>
+   <div class="lbl2" id="abl"></div>
+   <div class="amtbox" style="margin-top:4px"><span>৳</span><input id="ab" type="number" inputmode="decimal" placeholder="০"></div>
+   <div class="fg2 mt" id="acard"><div><label class="lb">কার্ডের লিমিট (ঐচ্ছিক)</label><input id="alim" type="number" inputmode="decimal" placeholder="৳"></div><div><label class="lb">প্রতি মাসে বিলের তারিখ (ঐচ্ছিক)</label><input id="abd" type="number" min="1" max="31" placeholder="যেমন: ২৮"></div></div>
+   <div class="ins" id="aexp" style="margin:12px 0 0"></div>
+   <div class="sh-f"><button class="btn big" id="asave">✓ যোগ করুন</button></div>`,sh=>{
+    const q=s=>sh.querySelector(s);
+    const draw=()=>{sh.querySelectorAll('#ak button').forEach(b=>b.classList.toggle('on',b.dataset.k===kind));
+      q('#asug').innerHTML=SUG[kind].map(s=>`<button>${s}</button>`).join('');
+      q('#abl').textContent=kind==='card'?'এখন কার্ডে কত বাকি আছে? (না থাকলে খালি রাখুন)':'এখন এই অ্যাকাউন্টে কত টাকা আছে?';
+      q('#acard').style.display=kind==='card'?'':'none';
+      q('#aexp').innerHTML=kind==='card'?'<span class="e">💡</span><div>ক্রেডিট কার্ডের টাকা আপনার নয়, এটা দায়। কার্ডে কিনলে খরচ ধরা হবে আর কার্ডে বাকি বাড়বে।</div>':'<span class="e">💡</span><div>এখন যত টাকা আছে সেটাই লিখুন। এরপর থেকে এই অ্যাকাউন্টের সব আসা-যাওয়া নিজে থেকে হিসাব হবে।</div>';};
+    q('#ak').onclick=e=>{const b=e.target.closest('button');if(b){kind=b.dataset.k;draw();}};
+    q('#asug').onclick=e=>{const b=e.target.closest('button');if(b){q('#an').value=b.textContent;q('#ab').focus();}};
+    q('#asave').onclick=()=>{const n=q('#an').value.trim(),b=parseFloat(q('#ab').value)||0;
+      if(!n){shake(q('#an'));return toast('নাম লিখুন','✍️');}
+      if(kind==='card'){const L={id:uid(),kind:'credit',ctype:'card',person:n,amount:b,date:today(),note:'',payments:[]};const lim=parseFloat(q('#alim').value);if(lim>0)L.limit=lim;const bd=parseInt(toLatin(q('#abd').value));if(bd>=1&&bd<=31)L.billDay=bd;S.loans.push(L);}
+      else S.accounts.push({id:uid(),name:n,kind,opening:b,date:today()});
+      closeSheet();save();toast(`"${esc(n)}" যোগ হয়েছে`,'✅');};
+    draw();
+  });
+}
+function openAccFix(id){
+  const a=accById(id),cur=accBal(id);
+  openSheet(`<div class="sh-h"><h3>ব্যালেন্স মেলান: ${esc(a.name)}</h3><button class="x" data-act="close">✕</button></div>
+   <div class="small muted" style="text-align:center">অ্যাপের হিসাবে এখন আছে ${tk(cur)}</div>
+   <div class="lbl2" style="text-align:center">আসলে এখন কত টাকা আছে?</div>
+   <div class="amtbox" style="margin-top:4px"><span>৳</span><input id="fa" type="number" inputmode="decimal" placeholder="০" autofocus></div>
+   <div class="ins mt" style="margin-bottom:0"><span class="e">💡</span><div>কিছু খরচ লিখতে ভুলে গেলে হিসাব না মিলতে পারে। আসল টাকাটা লিখলে অ্যাপ সেই অনুযায়ী ব্যালেন্স ঠিক করে দেবে। এটা আয় বা খরচে যোগ হবে না।</div></div>
+   <div class="sh-f"><button class="btn big" id="fs">✓ ঠিক করুন</button></div>`,sh=>{
+    sh.querySelector('#fs').onclick=()=>{const v=parseFloat(sh.querySelector('#fa').value);if(isNaN(v)){shake(sh.querySelector('.amtbox'));return toast('টাকার পরিমাণ লিখুন','✍️');}
+      a.opening=(a.opening||0)+(v-cur);touch(a);closeSheet();save();toast(`${esc(a.name)}: ব্যালেন্স ${tk(v)} করা হয়েছে`,'⚖️');};
+  });
+}
+
 V.more=()=>`
   <div class="ph"><h2>আরও</h2></div>
   <div class="more">
     <button data-go="report"><span class="e">📊</span><b>রিপোর্ট</b><small>মাসিক ও বাৎসরিক হিসাব</small></button>
+    <button data-go="acc"><span class="e">🏦</span><b>অ্যাকাউন্ট</b><small>ক্যাশ, ব্যাংক, বিকাশ, কার্ড</small></button>
     <button data-go="loan"><span class="e">🤝</span><b>দেনা ও বাকি</b><small>ঋণ, দোকান-ফার্মেসী বাকি, কার্ড</small></button>
     <button data-go="salary"><span class="e">💼</span><b>সেলারি</b><small>মাসিক বেতন</small></button>
     <button data-go="save"><span class="e">🐷</span><b>সঞ্চয় প্ল্যান</b><small>লক্ষ্য ও জমা</small></button>
@@ -845,20 +991,27 @@ V.more=()=>`
   </div>`;
 
 /* =================== SHEETS =================== */
-/* ---------- নতুন লেনদেন: লিখলেই খাত নিজে থেকে চেনে, বাজারের লিস্ট, নগদ/বাকি ---------- */
+/* ---------- নতুন লেনদেন: খরচ · আয় · ধার/শোধ · ট্রান্সফার, আর কোন অ্যাকাউন্ট থেকে ---------- */
 function openTx(o={}){
   const ed=o.id?S.tx.find(x=>x.id===o.id):null;
-  let type=ed?ed.type:(o.type||'expense'),typeManual=!!(ed||o.type);
-  let cat=ed?ed.cat:null,catManual=!!ed,showGrid=false;
-  let date=ed?ed.date:today();
+  let mode=ed?ed.type:(o.type==='settle'||o.type==='loan'?'loan':(o.type||'expense')),modeManual=!!(ed||o.type);
+  const L0=o.settle&&S.loans.find(l=>l.id===o.settle);
+  let lact=L0?(L0.kind==='given'?'recv':'repay'):(o.lact||'repay'),lactManual=!!(L0||o.lact);
+  let settleId=o.settle||'',settleManual=!!o.settle,person='',personManual=false;
+  let cat=ed?ed.cat:null,catManual=!!ed,showGrid=false,date=ed?ed.date:today();
   let items=ed&&ed.items?ed.items.slice():[],itemMode=!!(ed&&ed.items&&ed.items.length);
-  let pay=ed?(ed.credit||''):(o.credit||''),payManual=!!(ed||o.credit);
-  let amtManual=!!ed,newAcc=false,newAccType='shop';
-  let settleId=o.settle||'',settleManual=!!o.settle,settleDir=o.dir||'pay';
+  const lastAcc=()=>accById(S.settings.lastAcc)?S.settings.lastAcc:'cash';
+  let src=ed?(ed.credit&&liveCredit(ed.credit)?'c:'+ed.credit:'a:'+accOf(ed)):(o.credit?'c:'+o.credit:'a:'+(o.acc||lastAcc())),srcManual=!!(ed||o.credit||o.acc);
+  let trFrom=o.from||'',trTo='',trManual=!!o.from;
+  let amtManual=!!ed,newSrc=false,newKind='bank';
   if(!ed&&o.credit){const L=S.loans.find(l=>l.id===o.credit);if(L&&CT[L.ctype||'other'][2])cat=CT[L.ctype][2];}
-  const credits=()=>S.loans.filter(isCredit);
+  const MODES=ed?[['expense','💸 খরচ'],['income','💰 আয়']]:[['expense','💸 খরচ'],['income','💰 আয়'],['loan','🤝 ধার / শোধ'],['transfer','🔄 ট্রান্সফার']];
+  const LACTS=[['borrow','🤲 ধার নিলাম'],['repay','💳 শোধ করলাম'],['lend','🙋 ধার দিলাম'],['recv','💰 ফেরত পেলাম']];
+  const NK=[['cash','💵 ক্যাশ'],['bank','🏦 ব্যাংক'],['mfs','📱 বিকাশ / নগদ / রকেট'],['card','💳 ক্রেডিট কার্ড'],['shop','🏪 দোকান বাকি'],['pharmacy','💊 ফার্মেসী বাকি'],['other','🧾 অন্যান্য বাকি']];
+  const QUICK=[50,100,200,500,1000,5000].map(v=>`<button data-q="${v}">+${bn(v)}</button>`).join('');
   openSheet(`<div class="sh-h"><h3>${ed?'লেনদেন বদলান':'নতুন লেনদেন'}</h3><button class="x" data-act="close">✕</button></div>
-   <div class="seg2" id="ttype" style="grid-template-columns:${ed?'1fr 1fr':'repeat(3,1fr)'}"><button data-v="expense">💸 খরচ</button><button data-v="income">💰 আয়</button>${ed?'':'<button data-v="settle">🔁 শোধ / ফেরত</button>'}</div>
+   <div class="seg2 seg4" id="ttype" style="grid-template-columns:repeat(${MODES.length},1fr)">${MODES.map(([v,l])=>`<button data-v="${v}">${l}</button>`).join('')}</div>
+   <div class="chips" id="tlact" style="margin-top:10px;display:grid;grid-template-columns:1fr 1fr">${LACTS.map(([v,l])=>`<button data-l="${v}">${l}</button>`).join('')}</div>
    <div class="lbl2" id="tdl"></div>
    <input id="tdesc" value="${esc(ed?ed.note:'')}" autocomplete="off" autofocus>
    <div class="detect" id="tdet"></div>
@@ -870,151 +1023,217 @@ function openTx(o={}){
      <div class="ilist" id="tilist"></div>
    </div>
    <div style="margin-top:8px"><button class="link" id="titog"></button></div>
-   <div id="tset" style="display:none">
-     <div class="lbl2">কোন হিসাবের টাকা? <span class="muted">লিখলে নিজে থেকে বেছে নেব</span></div>
-     <div id="tsetch"></div>
-     <div class="ins" id="tsethint" style="margin:10px 0 0"></div>
-     <div id="tsetint" style="margin-top:10px"><label class="lb">এর মধ্যে সুদ বা চার্জ কত? (ঐচ্ছিক)</label><input id="tsi" type="number" inputmode="decimal" placeholder="৳ ০"></div>
-     <div style="margin-top:8px"><button class="link" data-act="loannew">＋ নতুন ঋণ, বাকির খাতা বা পাওনা যোগ করুন</button></div>
-   </div>
+   <div id="tperson" style="display:none"><div class="lbl2" id="tpl"></div><input id="tpn" placeholder="নাম লিখুন"><div class="chips" id="tpch" style="margin-top:8px"></div></div>
+   <div id="tset" style="display:none"><div class="lbl2">কোন হিসাবের টাকা? <span class="muted">লিখলে নিজে থেকে বেছে নেব</span></div><div id="tsetch"></div>
+     <div id="tsetint" style="margin-top:10px"><label class="lb">এর মধ্যে সুদ বা চার্জ কত? (ঐচ্ছিক)</label><input id="tsi" type="number" inputmode="decimal" placeholder="৳ ০"></div></div>
+   <div id="ttr" style="display:none"><div class="lbl2">কোন অ্যাকাউন্ট থেকে?</div><div class="chips" id="tfrom"></div><div class="lbl2">কোন অ্যাকাউন্টে?</div><div class="chips" id="tto"></div>
+     <div style="margin-top:10px"><label class="lb">চার্জ বা ফি কত কাটল? (ঐচ্ছিক)</label><input id="tfee" type="number" inputmode="decimal" placeholder="৳ ০"></div></div>
+   <div class="ins" id="thint" style="margin:10px 0 0;display:none"></div>
    <div class="amtbox"><span>৳</span><input id="tamt" type="number" inputmode="decimal" placeholder="০" value="${ed?ed.amount:''}"></div>
-   <div class="qamt" id="tq">${[50,100,200,500,1000,5000].map(v=>`<button data-q="${v}">+${bn(v)}</button>`).join('')}</div>
-   <div id="tpay"><div class="lbl2">টাকা কীভাবে দিলেন?</div><div class="chips" id="tpaych"></div><div class="small muted" id="tpayhint" style="margin-top:6px"></div>
-     <div class="newacc" id="tnewacc" style="display:none"><div class="lbl2" style="margin-top:0">নতুন বাকির খাতা</div>
-       <div class="chips" id="tnat">${Object.entries(CT).map(([k,v])=>`<button data-k="${k}">${v[1]} ${v[0]}</button>`).join('')}</div>
-       <div style="display:flex;gap:8px;margin-top:8px"><input id="tnan" placeholder="দোকান/ফার্মেসী/কার্ডের নাম"><button class="btn sm" id="tnab">যোগ</button></div></div></div>
+   <div class="qamt" id="tq"></div>
+   <div id="tsrc"><div class="lbl2" id="tsrcl"></div><div class="chips" id="tsrcch"></div><div class="small muted" id="tsrch" style="margin-top:6px"></div>
+     <div class="newacc" id="tnew" style="display:none"><div class="lbl2" style="margin-top:0">নতুন অ্যাকাউন্ট বা বাকির খাতা</div><div class="chips" id="tnk"></div>
+       <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><input id="tnn" style="flex:2;min-width:150px"><input id="tnb" type="number" inputmode="decimal" style="flex:1;min-width:110px"><button class="btn sm" id="tnadd">যোগ</button></div></div></div>
    <div class="lbl2">তারিখ</div><div class="chips" id="tdate"><button data-d="0">আজ</button><button data-d="-1">গতকাল</button><input type="date" id="tdin" value="${date}"></div>
    <div class="sh-f">${ed?'<button class="btn ghost danger" id="tdel">🗑 মুছুন</button>':''}<button class="btn big" id="tsave">✓ সংরক্ষণ করুন</button></div>`,sh=>{
-    const q=s=>sh.querySelector(s),amt=q('#tamt'),desc=q('#tdesc'),itx=q('#titx');
+    const q=s=>sh.querySelector(s),amt=q('#tamt'),desc=q('#tdesc'),itx=q('#titx'),pn=q('#tpn');
+    const show=(s,v)=>{q(s).style.display=v?'':'none';};
     const itemSum=()=>items.reduce((a,i)=>a+(i.a||0),0);
-    const guess=()=>detectCat(type,desc.value+' '+items.map(i=>i.n).join(' '));
-    const autoPay=()=>{
-      if(payManual||type!=='expense')return;
-      const t=nrm(desc.value);
-      if(!/বাকি|বাকিতে|ধারে|কার্ডে|কার্ড দিয়ে|credit|card/.test(t)){pay='';return;}
-      const cs=credits();if(!cs.length){pay='';return;}
-      let want=/কার্ড|card|credit/.test(t)?'card':(cat==='চিকিৎসা'?'pharmacy':'shop');
-      const byName=cs.find(l=>t.includes(nrm(l.person)));
-      pay=(byName||cs.find(l=>l.ctype===want)||cs[0]).id;
+    const guess=()=>(mode==='expense'||mode==='income')?detectCat(mode,desc.value+' '+items.map(i=>i.n).join(' ')):null;
+    const srcAcc=()=>src.startsWith('a:')?src.slice(2):'cash';
+    const autoSrc=()=>{
+      if(srcManual)return;const t=nrm(desc.value);
+      if(mode==='expense'&&/বাকি|বাকিতে|ধারে|কার্ডে|কার্ড দিয়ে|credit|card/.test(t)&&!/ডেবিট/.test(t)){
+        const cs=S.loans.filter(isCredit);if(cs.length){const want=/কার্ড|card|credit/.test(t)?'card':(cat==='চিকিৎসা'?'pharmacy':'shop');
+          const byName=cs.find(l=>toks(l.person).some(w=>w.length>=3&&t.includes(w)));src='c:'+(byName||cs.find(l=>l.ctype===want)||cs[0]).id;return;}}
+      const a=detectAcc(desc.value);src='a:'+(a||lastAcc());
     };
+    const LEFT=l=>loanLeft(l);
     const draw=()=>{
-      sh.querySelectorAll('#ttype button').forEach(b=>b.classList.toggle('on',b.dataset.v===type));
-      const st=type==='settle';
-      for(const s of ['#tdet','#tpay'])q(s).style.display=st?'none':'';
-      q('#tset').style.display=st?'':'none';
-      if(st){
-        q('#tgrid').style.display=q('#titems').style.display=q('#titog').style.display='none';amt.readOnly=false;
-        q('#tdl').innerHTML='কার বাকি বা ঋণ শোধ করলেন, অথবা কে টাকা ফেরত দিল?';
-        desc.placeholder='যেমন: মামা স্টোরের বাকি শোধ ১৫০০ · কার্ডের বিল দিলাম ৫০০০ · রহিম টাকা ফেরত দিল ২০০০';
-        const open=S.loans.filter(l=>loanLeft(l)>0),debts=open.filter(l=>l.kind!=='given'),recvs=open.filter(l=>l.kind==='given');
-        const L=S.loans.find(l=>l.id===settleId);if(L)settleDir=L.kind==='given'?'recv':'pay';
-        const chipsOf=(arr,lab)=>arr.length?`<div class="small muted" style="margin:6px 0 4px">${lab}</div><div class="chips">${arr.map(l=>`<button data-s="${l.id}" class="${settleId===l.id?'on':''}">${loanIcon(l)} ${esc(l.person)} · বাকি ${tk(loanLeft(l))}</button>`).join('')}</div>`:'';
-        q('#tsetch').innerHTML=open.length?chipsOf(debts,'💳 যা আমি শোধ করব (দায়)')+chipsOf(recvs,'💰 যা আমি ফেরত পাব (পাওনা)'):'<div class="empty" style="padding:14px">এখনও কোনো ঋণ, বাকি বা পাওনা যোগ করা নেই</div>';
-        q('#tsethint').innerHTML=!L?'<span class="e">👆</span><div>উপরের তালিকা থেকে হিসাবটা বেছে নিন।</div>'
-          :settleDir==='recv'?`<span class="e">💡</span><div><b>${esc(L.person)}</b> টাকা ফেরত দিচ্ছে। এটা আয় নয়: হাতের টাকা বাড়বে আর পাওনা কমবে।</div>`
-          :`<span class="e">💡</span><div><b>${esc(L.person)}</b> (${loanType(L)}) এর ${tk(loanLeft(L))} বাকি থেকে শোধ হবে। এটা নতুন খরচ নয়: হাতের টাকা কমবে আর দায় কমবে।</div>`;
-        q('#tsetint').style.display=L&&settleDir==='pay'?'':'none';
-        q('#tq').style.display='';
-        q('#tq').innerHTML=L?`<button data-full="${loanLeft(L)}">পুরো বাকি (${tk(loanLeft(L))})</button>${loanLeft(L)>=2?`<button data-full="${Math.round(loanLeft(L)/2)}">অর্ধেক</button>`:''}`:'';
-        const t=today();sh.querySelectorAll('#tdate button').forEach(b=>b.classList.toggle('on',addDays(t,+b.dataset.d)===date));q('#tdin').value=date;
-        q('#tsave').style.background='var(--blue)';
-        return;
-      }
-      if(!q('#tq').querySelector('[data-q]'))q('#tq').innerHTML=[50,100,200,500,1000,5000].map(v=>`<button data-q="${v}">+${bn(v)}</button>`).join('');
-      q('#tdl').innerHTML=type==='expense'?'কী খরচ করলেন? <span class="muted">লিখলেই খাত নিজে থেকে বুঝে নেব</span>':'কোথা থেকে টাকা এলো? <span class="muted">লিখলেই উৎস নিজে থেকে বুঝে নেব</span>';
-      desc.placeholder=type==='expense'?'যেমন: রিকশা ভাড়া ৫০ · নাপা ২০ · দুপুরের খাবার ১২০':'যেমন: অফিসের বেতন ৪৫০০০ · ফ্রিল্যান্স প্রজেক্ট ১২০০০';
-      if(!catManual){const g=guess();cat=g||(o.credit&&cat)||null;}
-      const isNew=cat&&!S.cats[type].includes(cat);
-      q('#tdet').innerHTML=cat?`<span class="e">${ic(cat)}</span><b>${esc(cat)}</b><span class="chip ${catManual?'same':'info'}">${catManual?'আপনি বেছেছেন':'✨ নিজে থেকে চেনা'}</span>${isNew?'<span class="chip good">নতুন খাত তৈরি হবে</span>':''}<span class="sp"></span><button class="link" id="tchg">বদলান ▾</button>`
-        :`<span class="e">🏷️</span><span class="muted">${desc.value.trim()?'খাত চেনা যায়নি, "অন্যান্য" খাতে যাবে':'লিখলে খাত এখানে দেখাবে'}</span><span class="sp"></span><button class="link" id="tchg">নিজে বাছুন ▾</button>`;
-      q('#tgrid').style.display=showGrid?'':'none';
-      if(showGrid){const list=[...S.cats[type]];if(cat&&!list.includes(cat))list.push(cat);
-        q('#tcats').innerHTML=list.map(c=>`<button class="cbtn ${c===cat?'on':''}" data-c="${esc(c)}"><span class="e">${ic(c)}</span>${esc(c)}</button>`).join('');}
-      const showItems=type==='expense'&&(itemMode||cat==='বাজার');
-      q('#titems').style.display=showItems?'':'none';
-      q('#titog').style.display=type==='expense'&&!showItems?'':'none';
+      sh.querySelectorAll('#ttype button').forEach(b=>b.classList.toggle('on',b.dataset.v===mode));
+      sh.querySelectorAll('#tlact button').forEach(b=>b.classList.toggle('on',b.dataset.l===lact));
+      const ex=mode==='expense',inc=mode==='income',ln=mode==='loan',tr=mode==='transfer',ei=ex||inc;
+      const newLoan=ln&&(lact==='borrow'||lact==='lend'),settle=ln&&!newLoan;
+      show('#tlact',ln);show('#tdet',ei);show('#tperson',newLoan);show('#tset',settle);show('#ttr',tr);show('#tsrc',!tr);
+      q('#tdl').innerHTML=ex?'কী খরচ করলেন? <span class="muted">লিখলেই খাত আর অ্যাকাউন্ট নিজে থেকে বুঝে নেব</span>':inc?'কোথা থেকে টাকা এলো? <span class="muted">লিখলেই উৎস নিজে থেকে বুঝে নেব</span>':ln?'কী হলো? <span class="muted">লিখলেই নিজে থেকে বুঝে নেব</span>':'কোথা থেকে কোথায় টাকা নিলেন?';
+      desc.placeholder=ex?'যেমন: রিকশা ভাড়া ৫০ · বিকাশে মোবাইল রিচার্জ ১০০':inc?'যেমন: বেতন ব্যাংকে এলো ৪৫০০০ · ফ্রিল্যান্স বিকাশে ১২০০০':ln?'যেমন: করিমের কাছ থেকে ৫০০০ ধার নিলাম · মামা স্টোরের বাকি শোধ ১৫০০':'যেমন: ব্যাংক থেকে বিকাশে ৫০০০ · এটিএম থেকে ২০০০ তুললাম';
+      /* খরচ/আয়: খাত আর বাজারের লিস্ট */
+      if(ei){
+        if(!catManual){const g=guess();cat=g||(o.credit&&cat)||null;}
+        const isNew=cat&&!S.cats[mode].includes(cat);
+        q('#tdet').innerHTML=cat?`<span class="e">${ic(cat)}</span><b>${esc(cat)}</b><span class="chip ${catManual?'same':'info'}">${catManual?'আপনি বেছেছেন':'✨ নিজে থেকে চেনা'}</span>${isNew?'<span class="chip good">নতুন খাত তৈরি হবে</span>':''}<span class="sp"></span><button class="link" id="tchg">বদলান ▾</button>`
+          :`<span class="e">🏷️</span><span class="muted">${desc.value.trim()?'খাত চেনা যায়নি, "অন্যান্য" খাতে যাবে':'লিখলে খাত এখানে দেখাবে'}</span><span class="sp"></span><button class="link" id="tchg">নিজে বাছুন ▾</button>`;
+        show('#tgrid',showGrid);
+        if(showGrid){const list=[...S.cats[mode]];if(cat&&!list.includes(cat))list.push(cat);
+          q('#tcats').innerHTML=list.map(c=>`<button class="cbtn ${c===cat?'on':''}" data-c="${esc(c)}"><span class="e">${ic(c)}</span>${esc(c)}</button>`).join('');}
+      }else show('#tgrid',false);
+      const showItems=ex&&(itemMode||cat==='বাজার');
+      show('#titems',showItems);show('#titog',ex&&!showItems);
       q('#titog').textContent='🧾 কয়েকটা জিনিস একসাথে লিখুন (বাজারের লিস্ট)';
       if(showItems&&items.length){q('#tilist').innerHTML=items.map(i=>`<div><span>${esc(i.n)}</span><span>${i.a?tk(i.a):'<span class="muted">দাম নেই</span>'}</span></div>`).join('')+`<div class="tot"><span>মোট ${bn(items.length)}টি জিনিস</span><span>${tk(itemSum())}</span></div>`;amt.value=itemSum()||'';amt.readOnly=true;}
       else{q('#tilist').innerHTML=showItems?'<div class="small muted" style="border:0">লিখলে নিচে মোট টাকা নিজে থেকে হিসাব হবে</div>':'';amt.readOnly=false;}
-      q('#tq').style.display=amt.readOnly?'none':'';
-      q('#tpay').style.display=type==='expense'?'':'none';
-      const cs=credits();
-      q('#tpaych').innerHTML=`<button data-p="" class="${!pay?'on':''}">💵 নগদ / হাতের টাকা</button>`+cs.map(l=>`<button data-p="${l.id}" class="${pay===l.id?'on':''}">${loanIcon(l)} বাকি: ${esc(l.person)}</button>`).join('')+`<button data-p="new">＋ নতুন বাকির খাতা</button>`;
-      const pl=cs.find(l=>l.id===pay);
-      q('#tpayhint').innerHTML=pl?`খরচ হিসেবে ধরা হবে, কিন্তু হাতের টাকা এখন কমবে না। <b>${esc(pl.person)}</b> খাতায় বাকি বাড়বে।`:'হাতের টাকা থেকে খরচ হবে।';
-      q('#tnewacc').style.display=newAcc?'':'none';
-      sh.querySelectorAll('#tnat button').forEach(b=>b.classList.toggle('on',b.dataset.k===newAccType));
+      /* ধার নেওয়া / দেওয়া: কার কাছ থেকে / কাকে */
+      let hint='',quick=QUICK;
+      if(newLoan){
+        const kind=lact==='borrow'?'taken':'given';
+        q('#tpl').textContent=lact==='borrow'?'কার কাছ থেকে ধার নিলেন?':'কাকে ধার দিলেন?';
+        if(document.activeElement!==pn)pn.value=person;
+        const ppl=[...new Set(S.loans.filter(l=>l.kind===kind).map(l=>l.person))];
+        q('#tpch').innerHTML=ppl.map(p=>`<button data-p="${esc(p)}" class="${nrm(p)===nrm(person)?'on':''}">${kind==='taken'?'🤲':'🙋'} ${esc(p)}</button>`).join('');
+        const ex_=S.loans.find(l=>l.kind===kind&&nrm(l.person)===nrm(person)&&person);
+        hint=lact==='borrow'?`ধারের টাকা <b>আয় নয়, দায়</b>। টাকা অ্যাকাউন্টে আসবে, আর ${person?'<b>'+esc(person)+'</b> এর কাছে ':''}দেনা বাড়বে${ex_?` (আগে বাকি ছিল ${tk(LEFT(ex_))})`:''}।`
+          :`ধার দেওয়া টাকা <b>খরচ নয়, পাওনা</b>। অ্যাকাউন্ট থেকে টাকা যাবে, আর ${person?'<b>'+esc(person)+'</b> এর কাছে ':''}পাওনা বাড়বে${ex_?` (আগে পাওনা ছিল ${tk(LEFT(ex_))})`:''}।`;
+      }
+      /* শোধ / ফেরত পাওয়া */
+      if(settle){
+        const open=S.loans.filter(l=>LEFT(l)>0&&(lact==='recv'?l.kind==='given':l.kind!=='given'));
+        const Lx=S.loans.find(l=>l.id===settleId&&open.includes(l));if(!Lx)settleId=settleManual?settleId:'';
+        q('#tsetch').innerHTML=open.length?`<div class="chips">${open.map(l=>`<button data-s="${l.id}" class="${settleId===l.id?'on':''}">${loanIcon(l)} ${esc(l.person)} · বাকি ${tk(LEFT(l))}</button>`).join('')}</div>`
+          :`<div class="empty" style="padding:14px">${lact==='recv'?'কারো কাছে কোনো পাওনা নেই':'কোনো দেনা বা বাকি নেই'}</div>`;
+        const L=S.loans.find(l=>l.id===settleId);
+        show('#tsetint',L&&lact==='repay');
+        hint=!L?'👆 উপরের তালিকা থেকে হিসাবটা বেছে নিন।':lact==='recv'?`<b>${esc(L.person)}</b> টাকা ফেরত দিচ্ছে। এটা আয় নয়: টাকা অ্যাকাউন্টে আসবে আর পাওনা কমবে।`
+          :`<b>${esc(L.person)}</b> (${loanType(L)}) এর ${tk(LEFT(L))} বাকি থেকে শোধ হবে। এটা নতুন খরচ নয়: অ্যাকাউন্ট থেকে টাকা যাবে আর দায় কমবে।`;
+        if(L)quick=`<button data-full="${LEFT(L)}">পুরো বাকি (${tk(LEFT(L))})</button>${LEFT(L)>=2?`<button data-full="${Math.round(LEFT(L)/2)}">অর্ধেক</button>`:''}`;
+      }
+      /* ট্রান্সফার */
+      if(tr){
+        const chipsA=(sel,ex_)=>S.accounts.map(a=>`<button data-a="${a.id}" class="${sel===a.id?'on':''}" ${a.id===ex_?'disabled style="opacity:.4"':''}>${AK[a.kind||'cash'][1]} ${esc(a.name)} · ${tk(accBal(a.id))}</button>`).join('')+'<button data-a="new">＋ নতুন</button>';
+        q('#tfrom').innerHTML=chipsA(trFrom,'');q('#tto').innerHTML=chipsA(trTo,trFrom);
+        hint=S.accounts.length<2?'ট্রান্সফারের জন্য অন্তত দুটো অ্যাকাউন্ট লাগবে। "＋ নতুন" চেপে ব্যাংক বা বিকাশ যোগ করুন।'
+          :trFrom&&trTo?`<b>${esc(accName(trFrom))}</b> থেকে <b>${esc(accName(trTo))}</b>-এ টাকা যাবে। এটা আয় বা খরচ নয়, নিজের টাকা এক জায়গা থেকে আরেক জায়গায়। চার্জ দিলে শুধু সেটুকু খরচ হবে।`:'কোথা থেকে আর কোথায়, দুটোই বেছে নিন।';
+      }
+      q('#thint').innerHTML=hint?`<span class="e">💡</span><div>${hint}</div>`:'';show('#thint',!!hint);
+      if(q('#tq').dataset.k!==quick){q('#tq').innerHTML=quick;q('#tq').dataset.k=quick;}
+      show('#tq',!amt.readOnly&&!!quick);
+      /* টাকা কোথা থেকে / কোথায় */
+      if(!tr){
+        const inflow=inc||(ln&&(lact==='borrow'||lact==='recv'));
+        q('#tsrcl').textContent=inflow?'টাকা কোথায় এলো?':'টাকা কোথা থেকে দিলেন?';
+        const cs=ex?S.loans.filter(isCredit):[];
+        if(!ex&&src.startsWith('c:'))src='a:'+lastAcc();
+        q('#tsrcch').innerHTML=S.accounts.map(a=>`<button data-s="a:${a.id}" class="${src==='a:'+a.id?'on':''}">${AK[a.kind||'cash'][1]} ${esc(a.name)}</button>`).join('')
+          +cs.map(l=>`<button data-s="c:${l.id}" class="${src==='c:'+l.id?'on':''}">${loanIcon(l)} বাকি: ${esc(l.person)}</button>`).join('')+`<button data-s="new">＋ নতুন</button>`;
+        const pl=src.startsWith('c:')&&S.loans.find(l=>'c:'+l.id===src);
+        q('#tsrch').innerHTML=pl?`খরচ হিসেবে ধরা হবে, কিন্তু কোনো অ্যাকাউন্ট থেকে টাকা এখন কমবে না। <b>${esc(pl.person)}</b> খাতায় বাকি বাড়বে।`
+          :`${esc(accName(srcAcc()))}-এ এখন আছে ${tk(accBal(srcAcc()))}`;
+        q('#tnk').innerHTML=NK.filter(([k])=>ex||['cash','bank','mfs'].includes(k)).map(([k,l])=>`<button data-k="${k}" class="${newKind===k?'on':''}">${l}</button>`).join('');
+        const isAcc=['cash','bank','mfs'].includes(newKind);
+        q('#tnn').placeholder=newKind==='mfs'?'যেমন: বিকাশ':newKind==='bank'?'যেমন: ডাচ বাংলা ব্যাংক':newKind==='card'?'যেমন: সিটি ব্যাংক কার্ড':newKind==='cash'?'যেমন: অফিসের ক্যাশ':'দোকান/ফার্মেসীর নাম';
+        q('#tnb').placeholder=isAcc?'এখন কত আছে ৳':'এখন বাকি কত ৳';
+      }
+      show('#tnew',newSrc&&!tr);
       const t=today();sh.querySelectorAll('#tdate button').forEach(b=>b.classList.toggle('on',addDays(t,+b.dataset.d)===date));q('#tdin').value=date;
-      q('#tsave').style.background=type==='income'?'var(--inc)':'';
+      q('#tsave').style.background=inc?'var(--inc)':ln||tr?'var(--blue)':'';
     };
+    /* লেখা থেকে সব নিজে থেকে বোঝা */
     desc.addEventListener('input',()=>{
       const t=desc.value;
-      const sd=!ed&&(!typeManual||type==='settle')?detectSettle(t):null;
-      if(sd){type='settle';settleDir=sd.dir;if(!settleManual&&sd.id)settleId=sd.id;}
-      else if(type==='settle'&&!typeManual)type='expense';
-      if(type==='settle'){if(!amtManual){const a=parseAmt(t);amt.value=a||'';}draw();return;}
-      if(!typeManual&&!ed){const inc=detectCat('income',t),ex=detectCat('expense',t);if(inc&&!ex&&type!=='income'){type='income';}else if(ex&&!inc&&type!=='expense'){type='expense';}}
-      if(!amtManual&&!(type==='expense'&&(itemMode||cat==='বাজার')&&items.length)){const a=parseAmt(t);amt.value=a||'';}
-      if(!catManual){const g=guess();cat=g||null;}
-      autoPay();draw();
+      if(!ed){
+        const free=!modeManual;
+        const tr=(free||mode==='transfer')?detectTransfer(t):null;
+        const lo=!tr&&(free||mode==='loan')?detectLoanAct(t):null;
+        if(tr){mode='transfer';if(!trManual){trFrom=tr.from;trTo=tr.to;}}
+        else if(lo){mode='loan';if(!lactManual)lact=lo.act;if(lo.act==='borrow'||lo.act==='lend'){if(!personManual&&lo.person)person=lo.person;}else if(!settleManual&&lo.id)settleId=lo.id;}
+        else if(free){const inc=detectCat('income',t),exx=detectCat('expense',t);if(inc&&!exx)mode='income';else if(mode!=='income'||exx)mode='expense';}
+      }
+      if(!amtManual&&!(mode==='expense'&&(itemMode||cat==='বাজার')&&items.length)){const a=parseAmt(t);amt.value=a||'';}
+      if((mode==='expense'||mode==='income')&&!catManual){cat=guess()||null;}
+      autoSrc();draw();
     });
     itx.addEventListener('input',()=>{items=parseItems(itx.value);itemMode=true;if(!catManual&&!guess())cat='বাজার';draw();});
     amt.addEventListener('input',()=>{amtManual=!!amt.value;});
-    q('#ttype').onclick=e=>{const b=e.target.closest('button');if(b){type=b.dataset.v;typeManual=true;catManual=false;showGrid=false;draw();}};
+    pn.addEventListener('input',()=>{person=pn.value.trim();personManual=true;draw();});
+    q('#ttype').onclick=e=>{const b=e.target.closest('button');if(b){mode=b.dataset.v;modeManual=true;catManual=!!ed&&mode===ed.type;showGrid=false;newSrc=false;if(mode==='transfer'&&!trFrom)trFrom=src.startsWith('a:')?srcAcc():'cash';draw();}};
+    q('#tlact').onclick=e=>{const b=e.target.closest('button');if(b){lact=b.dataset.l;lactManual=true;if(!settleManual)settleId='';draw();}};
+    q('#tpch').onclick=e=>{const b=e.target.closest('button');if(b){person=b.dataset.p;personManual=true;pn.value=person;draw();}};
+    q('#tsetch').onclick=e=>{const b=e.target.closest('button[data-s]');if(b){settleId=b.dataset.s;settleManual=true;draw();}};
     q('#tdet').onclick=e=>{if(e.target.closest('#tchg')){showGrid=!showGrid;draw();}};
     q('#tcats').onclick=e=>{const b=e.target.closest('.cbtn');if(b){cat=b.dataset.c;catManual=true;showGrid=false;draw();}};
     q('#tnewcatb').onclick=()=>{const v=q('#tnewcat').value.trim();if(!v)return;cat=v;catManual=true;showGrid=false;q('#tnewcat').value='';draw();};
     q('#titog').onclick=()=>{itemMode=true;draw();itx.focus();};
     q('#tq').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.full){amt.value=b.dataset.full;amtManual=true;return;}amt.value=(parseFloat(amt.value)||0)+ +b.dataset.q;amtManual=true;};
-    q('#tsetch').onclick=e=>{const b=e.target.closest('button[data-s]');if(b){settleId=b.dataset.s;settleManual=true;draw();}};
-    q('#tpaych').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.p==='new'){newAcc=!newAcc;draw();if(newAcc)q('#tnan').focus();return;}pay=b.dataset.p;payManual=true;newAcc=false;draw();};
-    q('#tnat').onclick=e=>{const b=e.target.closest('button');if(b){newAccType=b.dataset.k;draw();}};
-    q('#tnab').onclick=()=>{const n=q('#tnan').value.trim();if(!n){shake(q('#tnan'));return toast('খাতার নাম লিখুন','✍️');}
-      const L={id:uid(),kind:'credit',ctype:newAccType,person:n,amount:0,date:today(),note:'',payments:[]};S.loans.push(L);
-      pay=L.id;payManual=true;newAcc=false;q('#tnan').value='';save();draw();toast(`"${esc(n)}" বাকির খাতা তৈরি হয়েছে`,'🧾');};
+    q('#tsrcch').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.s==='new'){newSrc=!newSrc;draw();if(newSrc)q('#tnn').focus();return;}src=b.dataset.s;srcManual=true;newSrc=false;draw();};
+    q('#tnk').onclick=e=>{const b=e.target.closest('button');if(b){newKind=b.dataset.k;draw();}};
+    const pickAcc=(el,set)=>el.onclick=e=>{const b=e.target.closest('button');if(!b||b.disabled)return;if(b.dataset.a==='new'){openAccNew();return;}set(b.dataset.a);trManual=true;draw();};
+    pickAcc(q('#tfrom'),v=>{trFrom=v;if(trTo===v)trTo='';});pickAcc(q('#tto'),v=>{trTo=v;});
+    q('#tnadd').onclick=()=>{const n=q('#tnn').value.trim(),bal=parseFloat(q('#tnb').value)||0;if(!n){shake(q('#tnn'));return toast('নাম লিখুন','✍️');}
+      if(['cash','bank','mfs'].includes(newKind)){const A={id:uid(),name:n,kind:newKind,opening:bal,date:today()};S.accounts.push(A);src='a:'+A.id;}
+      else{const L={id:uid(),kind:'credit',ctype:newKind,person:n,amount:bal,date:today(),note:'',payments:[]};S.loans.push(L);src='c:'+L.id;}
+      srcManual=true;newSrc=false;q('#tnn').value='';q('#tnb').value='';save();draw();toast(`"${esc(n)}" যোগ হয়েছে`,'✅');};
     q('#tdate').onclick=e=>{const b=e.target.closest('button');if(b){date=addDays(today(),+b.dataset.d);draw();}};
     q('#tdin').onchange=e=>{date=e.target.value||today();draw();};
     const doSave=()=>{
-      if(type==='settle'){
+      const note0=desc.value.trim();
+      const cleanNote=a=>(!amtManual&&parseAmt(note0)===a)?stripAmt(note0):note0;
+      /* ট্রান্সফার */
+      if(mode==='transfer'){
+        if(!trFrom||!trTo||trFrom===trTo){shake(q('#ttr'));return toast('কোথা থেকে আর কোথায়, দুটো আলাদা অ্যাকাউন্ট বাছুন','👆');}
+        const a=parseFloat(amt.value);if(!(a>0)){shake(q('.amtbox'));amt.focus();return toast('টাকার পরিমাণ লিখুন','✍️');}
+        const fee=parseFloat(toLatin(q('#tfee').value))||0;
+        S.tr=S.tr||[];S.tr.push({id:uid(),from:trFrom,to:trTo,amount:a,date,note:cleanNote(a)});
+        if(fee>0){if(!S.cats.expense.includes('সুদ ও চার্জ'))S.cats.expense.push('সুদ ও চার্জ');S.tx.push({id:uid(),type:'expense',amount:fee,cat:'সুদ ও চার্জ',date,note:'ট্রান্সফার চার্জ',acc:trFrom});}
+        closeSheet();save();toast(`${tk(a)} ${esc(accName(trFrom))} → ${esc(accName(trTo))}`,'🔄');return;
+      }
+      /* ধার / শোধ */
+      if(mode==='loan'){
+        const a=parseFloat(amt.value);
+        const acc=srcAcc();
+        if(lact==='borrow'||lact==='lend'){
+          const kind=lact==='borrow'?'taken':'given',p=(pn.value||person).trim();
+          if(!p){shake(pn);pn.focus();return toast(lact==='borrow'?'কার কাছ থেকে ধার নিলেন, নামটা লিখুন':'কাকে ধার দিলেন, নামটা লিখুন','✍️');}
+          if(!(a>0)){shake(q('.amtbox'));amt.focus();return toast('টাকার পরিমাণ লিখুন','✍️');}
+          const ex_=S.loans.find(l=>l.kind===kind&&nrm(l.person)===nrm(p)&&loanLeft(l)>0);
+          if(ex_){ex_.extra=ex_.extra||[];ex_.extra.push({id:uid(),amount:a,date,acc,note:cleanNote(a)});touch(ex_);}
+          else S.loans.push({id:uid(),kind,person:p,amount:a,date,due:'',note:cleanNote(a),acc,cash:true,payments:[]});
+          S.settings.lastAcc=acc;closeSheet();save();
+          toast(lact==='borrow'?`${tk(a)} ধার নিলাম · ${esc(p)} (দায়)`:`${tk(a)} ধার দিলাম · ${esc(p)} (পাওনা)`,'🤝');return;
+        }
         const L=S.loans.find(l=>l.id===settleId);
         if(!L){shake(q('#tsetch'));return toast('কোন হিসাবের টাকা, সেটা বাছুন','👆');}
-        const a=parseFloat(amt.value);if(!(a>0)){shake(q('.amtbox'));amt.focus();return toast('টাকার পরিমাণ লিখুন','✍️');}
+        if(!(a>0)){shake(q('.amtbox'));amt.focus();return toast('টাকার পরিমাণ লিখুন','✍️');}
         const left=loanLeft(L),gv=L.kind==='given';
         const intr=gv?0:Math.min(a,parseFloat(toLatin(q('#tsi').value))||0);
         const princ=Math.min(a-intr,left);
-        if(a-intr>left+0.5)toast(`বাকি ছিল ${tk(left)}, তাই ${tk(left)} ধরা হলো`,'ℹ️');
-        if(princ>0){L.payments.push({id:uid(),amount:princ,date,note:stripAmt(desc.value.trim())});touch(L);}
-        if(intr>0){if(!S.cats.expense.includes('সুদ ও চার্জ'))S.cats.expense.push('সুদ ও চার্জ');S.tx.push({id:uid(),type:'expense',amount:intr,cat:'সুদ ও চার্জ',date,note:'সুদ/চার্জ: '+L.person});}
-        closeSheet();save();
+        if(princ>0){L.payments.push({id:uid(),amount:princ,date,acc,note:stripAmt(note0)});touch(L);}
+        if(intr>0){if(!S.cats.expense.includes('সুদ ও চার্জ'))S.cats.expense.push('সুদ ও চার্জ');S.tx.push({id:uid(),type:'expense',amount:intr,cat:'সুদ ও চার্জ',date,note:'সুদ/চার্জ: '+L.person,acc});}
+        S.settings.lastAcc=acc;closeSheet();save();
         setTimeout(()=>toast(loanLeft(L)<=0?`🎉 ${esc(L.person)}: পুরোপুরি শোধ!`:gv?`${tk(princ)} ফেরত পেলাম · ${esc(L.person)}`:`${tk(princ)} শোধ হলো · ${esc(L.person)} (বাকি ${tk(loanLeft(L))})`,'🔁'),a-intr>left+0.5?1800:0);
+        if(a-intr>left+0.5)toast(`বাকি ছিল ${tk(left)}, তাই ${tk(left)} ধরা হলো`,'ℹ️');
         return;
       }
+      /* খরচ / আয় */
+      const type=mode;
       const useItems=type==='expense'&&items.length&&(itemMode||cat==='বাজার');
       const a=useItems?itemSum():parseFloat(amt.value);
       if(!(a>0)){shake(q('.amtbox'));(useItems?itx:amt).focus();toast('টাকার পরিমাণ লিখুন','✍️');return;}
       let c=cat||guess()||'অন্যান্য';
       if(!S.cats[type].includes(c)){S.cats[type].push(c);setTouch();}
-      let note=desc.value.trim();
-      if(!amtManual&&parseAmt(note)===a)note=stripAmt(note);
+      let note=cleanNote(a);
       if(!note&&useItems)note=items.map(i=>i.n).join(', ').slice(0,80);
-      if(desc.value.trim())learnCat(type,stripAmt(desc.value),c);
+      if(note0)learnCat(type,stripAmt(note0),c);
+      const credit=type==='expense'&&src.startsWith('c:')?src.slice(2):'';
+      const acc=credit?undefined:srcAcc();
       const rec={type,amount:a,cat:c,date,note};
-      if(ed){touch(Object.assign(ed,rec));if(useItems)ed.items=items;else delete ed.items;if(type==='expense'&&pay)ed.credit=pay;else delete ed.credit;}
-      else{const x={id:uid(),...rec};if(useItems)x.items=items;if(type==='expense'&&pay)x.credit=pay;S.tx.push(x);}
-      const pl=pay&&type==='expense'&&S.loans.find(l=>l.id===pay);
+      const tgt=ed?touch(Object.assign(ed,rec)):(()=>{const x={id:uid(),...rec};S.tx.push(x);return x;})();
+      if(useItems)tgt.items=items;else delete tgt.items;
+      if(credit){tgt.credit=credit;delete tgt.acc;}else{delete tgt.credit;if(acc&&acc!=='cash')tgt.acc=acc;else delete tgt.acc;}
+      if(acc)S.settings.lastAcc=acc;
+      const pl=credit&&S.loans.find(l=>l.id===credit);
       closeSheet();save();
-      toast(ed?'বদল সংরক্ষণ হয়েছে':(type==='income'?`${tk(a)} আয় লেখা হয়েছে · ${c}`:pl?`${tk(a)} বাকিতে কেনা · ${esc(pl.person)}`:`${tk(a)} খরচ লেখা হয়েছে · ${c}`));
+      toast(ed?'বদল সংরক্ষণ হয়েছে':(type==='income'?`${tk(a)} আয় · ${c} → ${esc(accName(acc))}`:pl?`${tk(a)} বাকিতে কেনা · ${esc(pl.person)}`:`${tk(a)} খরচ · ${c} · ${esc(accName(acc))} থেকে`));
     };
     q('#tsave').onclick=doSave;
     [desc,amt,q('#tdin')].forEach(i=>i.addEventListener('keydown',e=>{if(e.key==='Enter')doSave();}));
     if(ed)q('#tdel').onclick=()=>askConfirm(`${ic(ed.cat)} ${esc(ed.cat)} খাতের ${tk(ed.amount)} এর লেনদেনটি মুছে ফেলবেন?`,'হ্যাঁ, মুছুন',()=>{S.tx=S.tx.filter(x=>x.id!==ed.id);kill(ed.id,ed.u);save();toast('লেনদেন মুছে ফেলা হয়েছে','🗑');});
+    if(!ed&&desc.value)desc.dispatchEvent(new Event('input'));
     draw();
   });
 }
 
 /* ---------- নতুন দায় / পাওনা ---------- */
 function openLoanNew(o={}){
-  let kind=o.kind||'taken',ctype='shop';
+  let kind=o.kind||'taken',ctype=o.ctype||'shop',lacc='cash';
   openSheet(`<div class="sh-h"><h3>নতুন দেনা, বাকি বা পাওনা</h3><button class="x" data-act="close">✕</button></div>
    <div class="chips" id="lk" style="display:grid;grid-template-columns:repeat(3,1fr)"><button data-v="taken">🏦 ঋণ/ধার নিয়েছি</button><button data-v="credit">🧾 বাকির খাতা</button><button data-v="given">🙋 ধার দিয়েছি</button></div>
    <div class="ins" id="lexp" style="margin:12px 0 0"></div>
@@ -1026,7 +1245,7 @@ function openLoanNew(o={}){
     <div class="fg2" id="ldates"><div><label class="lb" id="ldl">কবে নিয়েছেন</label><input id="ld" type="date" value="${today()}"></div><div><label class="lb">কবের মধ্যে শোধ করতে হবে (ঐচ্ছিক)</label><input id="ldu" type="date"></div></div>
     <div class="fg2" id="lcard"><div><label class="lb">কার্ডের লিমিট (ঐচ্ছিক)</label><input id="llim" type="number" inputmode="decimal" placeholder="৳"></div><div><label class="lb">প্রতি মাসে বিল দেওয়ার তারিখ (ঐচ্ছিক)</label><input id="lbd" type="number" min="1" max="31" placeholder="যেমন: ২৮"></div></div>
     <div><label class="lb">নোট (ঐচ্ছিক)</label><input id="ln" placeholder="যেমন: মাসিক কিস্তি ৫০০০"></div></div>
-   <label class="check" id="lcashw"><input type="checkbox" id="lcash" checked> <span id="lcashl"></span></label>
+   <div id="lcashw"><div class="lbl2" id="lcashl"></div><div class="chips" id="lacc"></div></div>
    <div class="sh-f"><button class="btn big" id="ls">✓ যোগ করুন</button></div>`,sh=>{
     const q=s=>sh.querySelector(s);
     const draw=()=>{
@@ -1042,17 +1261,19 @@ function openLoanNew(o={}){
       q('#lp').placeholder=kind==='taken'?'নাম বা ব্যাংকের নাম':kind==='given'?'নাম':(ctype==='card'?'যেমন: সিটি ব্যাংক কার্ড':ctype==='pharmacy'?'যেমন: লাজ ফার্মা':'যেমন: মামা স্টোর');
       q('#lal').textContent=kind==='credit'?'আগের কোনো বাকি আছে? (না থাকলে খালি রাখুন)':'কত টাকা?';
       q('#ldl').textContent=kind==='taken'?'কবে নিয়েছেন':'কবে দিয়েছেন';
-      q('#lcashl').textContent=kind==='taken'?'টাকাটা হাতে পেয়েছি (হাতের টাকায় যোগ হবে)':'হাতের টাকা থেকে দিয়েছি (হাতের টাকা থেকে কমবে)';
+      q('#lcashl').textContent=kind==='taken'?'টাকাটা কোথায় এলো?':'কোথা থেকে দিয়েছেন?';
+      q('#lacc').innerHTML=S.accounts.map(a=>`<button data-a="${a.id}" class="${lacc===a.id?'on':''}">${AK[a.kind||'cash'][1]} ${esc(a.name)}</button>`).join('')+`<button data-a="none" class="${lacc==='none'?'on':''}">🚫 ${kind==='taken'?'টাকা হাতে আসেনি (পুরনো ঋণ)':'হিসাবের বাইরে দিয়েছি (পুরনো)'}</button>`;
     };
     q('#lk').onclick=e=>{const b=e.target.closest('button');if(b){kind=b.dataset.v;draw();}};
     q('#lct').onclick=e=>{const b=e.target.closest('button');if(b){ctype=b.dataset.k;draw();}};
+    q('#lacc').onclick=e=>{const b=e.target.closest('button');if(b){lacc=b.dataset.a;draw();}};
     q('#ls').onclick=()=>{
       const a=parseFloat(q('#la').value)||0,p=q('#lp').value.trim();
       if(!p){shake(q('#lp'));return toast('নাম লিখুন','✍️');}
       if(kind!=='credit'&&!(a>0)){shake(q('.amtbox'));return toast('টাকার পরিমাণ লিখুন','✍️');}
       const L={id:uid(),kind,person:p,amount:a,date:kind==='credit'?today():(q('#ld').value||today()),due:kind==='credit'?'':q('#ldu').value,note:q('#ln').value.trim(),payments:[]};
       if(kind==='credit'){L.ctype=ctype;if(ctype==='card'){const lim=parseFloat(q('#llim').value);if(lim>0)L.limit=lim;const bd=parseInt(toLatin(q('#lbd').value));if(bd>=1&&bd<=31)L.billDay=bd;}}
-      else L.cash=q('#lcash').checked;
+      else{L.cash=lacc!=='none';if(lacc!=='none'&&lacc!=='cash')L.acc=lacc;}
       S.loans.push(L);closeSheet();save();toast(kind==='credit'?'বাকির খাতা তৈরি হয়েছে':kind==='taken'?'ঋণ যোগ হয়েছে (দায় হিসেবে)':'পাওনা যোগ হয়েছে','🧾');
     };
     draw();
@@ -1150,6 +1371,17 @@ document.addEventListener('click',e=>{
     paydel:()=>{const [lid,pid]=id.split('|'),L=S.loans.find(x=>x.id===lid),P=L&&L.payments.find(p=>p.id===pid);if(!P)return;
       askConfirm(`${esc(L.person)} এর ${fmtDate(P.date)} তারিখের ${tk(P.amount)} ${L.kind==='given'?'ফেরত পাওয়ার':'শোধের'} হিসাবটা মুছে ফেলবেন? বাকি আবার ${tk(P.amount)} বেড়ে যাবে।`,'হ্যাঁ, মুছুন',()=>{L.payments=L.payments.filter(p=>p.id!==pid);touch(L);save();toast('মুছে ফেলা হয়েছে','🗑');});},
     creditbuy:()=>openTx({type:'expense',credit:id}),
+    accnew:()=>openAccNew({type:a.dataset.type}),
+    accfix:()=>openAccFix(id),
+    acctr:()=>openTx({type:'transfer',from:id}),
+    acctx:()=>{txAcc=id;txM='';go('tx');},
+    txaccclr:()=>{txAcc='';render();},
+    acctip:()=>{S.settings.accTip=true;persist();render();},
+    accdel:()=>{const A=accById(id);if(!A)return;if(accUsed(id))return toast('এই অ্যাকাউন্টে লেনদেন আছে, তাই মোছা যাবে না','⚠️');
+      askConfirm(`"${esc(A.name)}" অ্যাকাউন্টটা মুছে ফেলবেন?`,'হ্যাঁ, মুছুন',()=>{kill(id,A.u);S.accounts=S.accounts.filter(x=>x.id!==id);save();toast('মুছে ফেলা হয়েছে','🗑');});},
+    trdel:()=>{const T=(S.tr||[]).find(x=>x.id===id);if(!T)return;askConfirm(`${esc(accName(T.from))} → ${esc(accName(T.to))} এর ${tk(T.amount)} ট্রান্সফারটা মুছে ফেলবেন?`,'হ্যাঁ, মুছুন',()=>{kill(id,T.u);S.tr=S.tr.filter(x=>x.id!==id);save();toast('মুছে ফেলা হয়েছে','🗑');});},
+    extradel:()=>{const [lid,eid]=id.split('|'),L=S.loans.find(x=>x.id===lid),E=L&&(L.extra||[]).find(e=>e.id===eid);if(!E)return;
+      askConfirm(`${esc(L.person)} এর ${fmtDate(E.date)} তারিখের ${tk(E.amount)} ধারের হিসাবটা মুছে ফেলবেন?`,'হ্যাঁ, মুছুন',()=>{L.extra=L.extra.filter(e=>e.id!==eid);touch(L);save();toast('মুছে ফেলা হয়েছে','🗑');});},
     loandel:()=>{const L=S.loans.find(x=>x.id===id);if(L&&isCredit(L)&&loanLeft(L)>0)return toast('এই খাতায় এখনও বাকি আছে। আগে শোধ করুন, তারপর মুছুন','⚠️');askConfirm('এর সব তথ্য আর শোধের ইতিহাস মুছে যাবে। চালিয়ে যাবেন?','হ্যাঁ, মুছুন',()=>{kill(id,(S.loans.find(x=>x.id===id)||{}).u);S.loans=S.loans.filter(x=>x.id!==id);save();toast('মুছে ফেলা হয়েছে','🗑');});},
     goalnew:openGoalNew,
     goaldep:()=>openGoalMove(id,false),
@@ -1204,6 +1436,9 @@ function demo(){
            {id:'dcard',kind:'credit',ctype:'card',person:'ব্যাংক ক্রেডিট কার্ড',amount:0,limit:50000,billDay:28,date:addDays(today(),-60),note:'',payments:[{id:uid(),amount:5000,date:addDays(today(),-25)}]}];
   S.tx.push({id:uid(),type:'expense',amount:1250,cat:'বাজার',date:addDays(today(),-12),note:'মুদি মাল',credit:'dshop',items:[{n:'তেল ২ লিটার',a:380},{n:'চিনি',a:140},{n:'ডাল',a:150},{n:'সাবান',a:80},{n:'চাল',a:500}]},{id:uid(),type:'expense',amount:640,cat:'চিকিৎসা',date:addDays(today(),-6),note:'নাপা আর ভিটামিন',credit:'dpharm'},{id:uid(),type:'expense',amount:8500,cat:'কেনাকাটা',date:addDays(today(),-15),note:'জুতা আর ব্যাগ',credit:'dcard'},{id:uid(),type:'expense',amount:2300,cat:'পোশাক',date:addDays(today(),-3),note:'শার্ট',credit:'dcard'});
   for(const c of ['পোশাক'])if(!S.cats.expense.includes(c))S.cats.expense.push(c);
+  S.accounts.push({id:'dbank',name:'ডাচ বাংলা ব্যাংক',kind:'bank',opening:80000},{id:'dbk',name:'বিকাশ',kind:'mfs',opening:3000});
+  S.tr=[{id:uid(),from:'dbank',to:'dbk',amount:5000,date:addDays(today(),-8),note:''},{id:uid(),from:'dbank',to:'cash',amount:10000,date:addDays(today(),-4),note:'এটিএম'}];
+  for(const x of S.tx)if(x.cat==='মোবাইল/ইন্টারনেট'&&x.date>=addDays(today(),-60))x.acc='dbk';
   S.goals=[{id:uid(),name:'জরুরি তহবিল',target:150000,deadline:addDays(today(),365),created:today(),deposits:[{id:uid(),amount:30000,date:addDays(today(),-60)},{id:uid(),amount:8000,date:today()}]},
            {id:uid(),name:'ল্যাপটপ',target:80000,deadline:addDays(today(),150),created:today(),deposits:[{id:uid(),amount:15000,date:addDays(today(),-10)}]}];
 }
@@ -1246,7 +1481,7 @@ function syncState(){
   return ['','⏳ শীটে পাঠানো বাকি'];
 }
 function updSync(){const [c,t]=syncState();for(const id of ['syncSide','syncChip','syncChip2']){const el=$(id);if(el){el.textContent=t;el.classList.remove('ok','err');if(c)el.classList.add(c);}}}
-const payLabel=x=>{if(x.type!=='expense')return '';const l=x.credit&&S.loans.find(z=>z.id===x.credit);return l?'বাকি: '+l.person:'নগদ';};
+const payLabel=x=>{const l=x.type==='expense'&&x.credit&&S.loans.find(z=>z.id===x.credit);return l?'বাকি: '+l.person:accName(accOf(x));};
 const itemsLabel=x=>(x.items||[]).map(i=>i.n+' '+i.a).join(', ');
 function sheetPayload(){
   const s=S.settings,t=today(),m=ym(t),tx=sortTx(S.tx);
@@ -1258,13 +1493,15 @@ function sheetPayload(){
   const now=new Date().toLocaleString('bn-BD');
   return {key:s.syncKey,backup:JSON.stringify(S),sheets:[
     {name:'সারাংশ',head:['বিষয়','পরিমাণ / তথ্য'],money:[],rows:[
-      ['শেষ আপডেট',now],['হাতে থাকা টাকা (৳)',cash],['মোট দায়: ঋণ + বাকি (৳)',debt],['পাওনা (৳)',recv],['নিট সম্পদ (৳)',cash+recv-debt],[monthName(m)+' মাসের আয় (৳)',sum('income',m+'-01',t)],[monthName(m)+' মাসের খরচ (৳)',sum('expense',m+'-01',t)],
+      ['শেষ আপডেট',now],['মোট টাকা, সব অ্যাকাউন্টে (৳)',cash],...S.accounts.map(a=>['  '+a.name+' (৳)',accBal(a.id)]),...cards().map(l=>['  '+l.person+' কার্ডে বাকি (৳)',loanLeft(l)]),['মোট দায়: ঋণ + বাকি (৳)',debt],['পাওনা (৳)',recv],['নিট সম্পদ (৳)',cash+recv-debt],[monthName(m)+' মাসের আয় (৳)',sum('income',m+'-01',t)],[monthName(m)+' মাসের খরচ (৳)',sum('expense',m+'-01',t)],
       ['সঞ্চয়ে জমা (৳)',S.goals.reduce((a,g)=>a+goalSaved(g),0)],['মাসিক সেলারি (৳)',s.salary],['মাসিক বাজেট (৳)',s.budget],['মোট লেনদেন',S.tx.length]]},
-    {name:'লেনদেন',head:['তারিখ','ধরন','খাত','পরিমাণ (৳)','নোট','পেমেন্ট','আইটেম'],money:[4],rows:tx.map(x=>[x.date,x.type==='income'?'আয়':'খরচ',x.cat,x.amount,x.note||'',payLabel(x),itemsLabel(x)])},
+    {name:'লেনদেন',head:['তারিখ','ধরন','খাত','পরিমাণ (৳)','নোট','অ্যাকাউন্ট / পেমেন্ট','আইটেম'],money:[4],rows:tx.map(x=>[x.date,x.type==='income'?'আয়':'খরচ',x.cat,x.amount,x.note||'',payLabel(x),itemsLabel(x)])},
     {name:'মাসিক হিসাব',head:['মাস','আয় (৳)','খরচ (৳)','উদ্বৃত্ত (৳)','সঞ্চয়ের হার'],money:[2,3,4],rows:mk.map(k=>{const [i,e]=months[k];return [monthName(k),i,e,i-e,i?Math.round((i-e)/i*100)+'%':'—'];})},
     {name:'খাতভিত্তিক খরচ',head:['মাস','খাত','খরচ (৳)'],money:[3],rows:catRows},
     {name:'আয়ের উৎস',head:['মাস','উৎস','আয় (৳)'],money:[3],rows:srcRows},
     {name:'দেনা-পাওনা',head:['দায় না পাওনা','ধরন','নাম','তারিখ','শেষ তারিখ','মোট (৳)','শোধ / ফেরত (৳)','বাকি (৳)','অবস্থা','নোট'],money:[6,7,8],rows:S.loans.map(l=>[l.kind==='given'?'পাওনা':'দায়',loanType(l),l.person,l.date,l.due||'',loanTotal(l),loanPaid(l),loanLeft(l),loanLeft(l)<=0?'শোধ':'চলমান',l.note||''])},
+    {name:'অ্যাকাউন্ট',head:['নাম','ধরন','এখন আছে (৳)','লিমিট (৳)','আরও খরচ করা যাবে (৳)'],money:[3,4,5],rows:[...S.accounts.map(a=>[a.name,AK[a.kind||'cash'][0],accBal(a.id),'','']),...cards().map(l=>[l.person,'ক্রেডিট কার্ড (দায়)',-loanLeft(l),l.limit||'',l.limit?Math.max(0,l.limit-loanLeft(l)):''])]},
+    {name:'ট্রান্সফার ও ধার-শোধ',head:['তারিখ','কী হলো','কার / কোথায়','পরিমাণ (৳)'],money:[4],rows:loanEvents().sort((a,b)=>b.date.localeCompare(a.date)).map(e=>[e.date,e.t,e.s,e.amt])},
     {name:'সঞ্চয়',head:['লক্ষ্য','লক্ষ্য পরিমাণ (৳)','জমা (৳)','বাকি (৳)','পূরণ','লক্ষ্য তারিখ'],money:[2,3,4],rows:S.goals.map(g=>{const sv=goalSaved(g);return [g.name,g.target,sv,Math.max(0,g.target-sv),Math.round(sv/g.target*100)+'%',g.deadline||''];})}
   ]};
 }
@@ -1272,17 +1509,18 @@ async function postSheet(body){
   const r=await fetch(S.settings.syncUrl,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body});
   return await r.json();
 }
-const LOCAL_SET=['syncUrl','syncKey','lastSync','syncDirty','syncErr','syncBlind','theme','onboarded','lastBackup'];
+const LOCAL_SET=['syncUrl','syncKey','lastSync','syncDirty','syncErr','syncBlind','theme','onboarded','lastBackup','lastAcc','accTip'];
 const keepLocal=()=>{const k={};for(const f of LOCAL_SET)k[f]=S.settings[f];return k;};
-const allIdsDead=()=>{const d=Object.assign({},S.del),now=Date.now();for(const x of [...S.tx,...S.loans,...S.goals])d[x.id]=now;return d;};
+const allIdsDead=()=>{const d=Object.assign({},S.del),now=Date.now();for(const x of [...S.tx,...S.loans,...S.goals,...S.accounts.filter(a=>a.id!=='cash'),...(S.tr||[])])d[x.id]=now;return d;};
 function merge(L,R){
   const del=Object.assign({},R.del||{});for(const [k,v] of Object.entries(L.del||{}))del[k]=Math.max(del[k]||0,v);
   const mc=(a=[],b=[])=>{const m=new Map();for(const x of [...b,...a]){const o=m.get(x.id);if(!o||(x.u||0)>=(o.u||0))m.set(x.id,x);}return [...m.values()].filter(x=>!(del[x.id]>=(x.u||0)));};
-  const out=Object.assign({},L,{tx:mc(L.tx,R.tx),loans:mc(L.loans,R.loans),goals:mc(L.goals,R.goals),del});
+  const out=Object.assign({},L,{tx:mc(L.tx,R.tx),loans:mc(L.loans,R.loans),goals:mc(L.goals,R.goals),accounts:mc(L.accounts,R.accounts),tr:mc(L.tr,R.tr),del});
+  if(!out.accounts.some(a=>a.id==='cash'))out.accounts.unshift({id:'cash',name:'ক্যাশ (হাতে)',kind:'cash',opening:0});
   if((R.setU||0)>(L.setU||0)){const keep={};for(const f of LOCAL_SET)keep[f]=L.settings[f];out.settings=Object.assign({},L.settings,R.settings,keep);out.cats=R.cats;out.setU=R.setU;}
   return out;
 }
-const fp=()=>JSON.stringify([S.tx,S.loans,S.goals,S.cats,S.setU]);
+const fp=()=>JSON.stringify([S.tx,S.loans,S.goals,S.accounts,S.tr,S.cats,S.setU]);
 async function syncNow(manual){
   const s=S.settings;
   if(!s.syncUrl){if(manual)toast('আগে শীটের লিংক দিন','⚠️');return;}
